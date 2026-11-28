@@ -45,6 +45,7 @@ from controller.override_controller import (
 )
 from controller.reference_controller import (
     add_references,
+    bulk_remove_references,
     get_unresolved_references,
     remove_reference,
 )
@@ -55,6 +56,7 @@ from database.collections import (
 )
 from database.models.app_instance import AppInstanceCreate, AppInstanceUpdate
 from database.models.instance_content import (
+    BulkDetachPayload,
     BulkDistributeSubcategoryAssetsPayload,
     DistributeTiersPayload,
 )
@@ -774,6 +776,37 @@ async def admin_instance_folders_bulk_tags(
         subcategories=parsed["sub_category_ids"],
         tags=parsed["tags"],
         mode=parsed["mode"],
+    )
+    return JSONResponse(status_code=200, content=res)
+
+
+@router.post("/{id}/bulk-detach")
+async def admin_instance_bulk_detach(
+    request: Request,
+    id: str,
+    db: AsyncIOMotorDatabase = Depends(get_db),
+) -> Response:
+    """Detach selected categories, subcategories, and/or assets from an app instance."""
+    session = get_current_admin_session(request)
+    if not session:
+        return JSONResponse(status_code=401, content={"success": False, "message": "Unauthorized"})
+
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+
+    try:
+        payload = BulkDetachPayload(**body)
+    except PydanticValidationError as exc:
+        raise ValidationError(str(exc))
+
+    res = await bulk_remove_references(
+        db,
+        app_instance_id=id,
+        category_ids=payload.category_ids,
+        subcategory_ids=payload.subcategory_ids,
+        asset_ids=payload.asset_ids,
     )
     return JSONResponse(status_code=200, content=res)
 

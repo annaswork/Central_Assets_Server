@@ -107,31 +107,7 @@ async function handleCreateFolderSubmit(e) {
   }
 }
 
-async function detachCategoryFolder(catId, catName) {
-  if (!confirm(`Detach folder "${catName}" and all its referenced sub-folders and assets from this app instance? Central data remains untouched.`)) {
-    return;
-  }
-  try {
-    const res = await fetch(`/manager/instances/${instanceId}/categories/${catId}`, { method: 'DELETE' });
-    if (!res.ok) throw new Error('Failed to detach category folder');
-    window.location.reload();
-  } catch (err) {
-    alert('Error detaching folder: ' + err.message);
-  }
-}
-
-async function detachSubcategoryFolder(subId, subName) {
-  if (!confirm(`Detach sub-folder "${subName}" and its referenced assets from this app instance? Central data remains untouched.`)) {
-    return;
-  }
-  try {
-    const res = await fetch(`/manager/instances/${instanceId}/subcategories/${subId}`, { method: 'DELETE' });
-    if (!res.ok) throw new Error('Failed to detach sub-folder');
-    window.location.reload();
-  } catch (err) {
-    alert('Error detaching sub-folder: ' + err.message);
-  }
-}
+// Single & bulk detach helpers live in /admin-assets/js/instance_asset_selection.js
 
 // --- Referenced Assets AJAX Filtering & Subcategory Dynamic Scoping (Manager) ---
 function filterManagerSubcategoryOptions(selectedCatId) {

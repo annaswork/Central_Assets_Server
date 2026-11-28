@@ -228,7 +228,9 @@
               {% with folder_type = "category", folder = cat %}{% include "partials/instance_folder_controls.html" %}{% endwith %}
             </div>
             <button type="button" class="btn btn-destructive-outlined btn-xs"
-              onclick="detachCategoryFolder('{{ cat.id }}', '{{ cat.name }}')">
+              data-cat-id="{{ cat.id }}"
+              data-cat-name="{{ cat.name }}"
+              onclick="event.stopPropagation(); detachCategoryFolder(this.dataset.catId, this.dataset.catName)">
               Detach Folder
             </button>
           </div>
@@ -338,7 +340,9 @@
                     {% with folder_type = "subcategory", folder = sub %}{% include "partials/instance_folder_controls.html" %}{% endwith %}
                   </div>
                   <button type="button" class="btn btn-destructive-outlined btn-xs"
-                    onclick="detachSubcategoryFolder('{{ sub.id }}', '{{ sub.name }}')">
+                    data-sub-id="{{ sub.id }}"
+                    data-sub-name="{{ sub.name }}"
+                    onclick="event.stopPropagation(); detachSubcategoryFolder(this.dataset.subId, this.dataset.subName)">
                     Detach
                   </button>
                 </div>
@@ -621,6 +625,7 @@
           <button type="button" class="btn btn-outlined btn-sm" onclick="bulkSetAssetOverride('is_premium', false)" style="font-size:0.8rem; padding:0.25rem 0.55rem;">Normal</button>
           <button type="button" class="btn btn-outlined btn-sm" onclick="bulkSetAssetOverride('is_rewarded', true)" style="font-size:0.8rem; padding:0.25rem 0.55rem;">Set Rewarded</button>
           <button type="button" class="btn btn-outlined btn-sm" onclick="bulkSetAssetOverride('is_rewarded', false)" style="font-size:0.8rem; padding:0.25rem 0.55rem;">Remove Rewarded</button>
+          <button type="button" class="btn btn-destructive btn-sm" id="btnDetachSelectedAssets" onclick="detachSelectedAssets()" style="font-size:0.8rem; padding:0.25rem 0.6rem; display:inline-flex; align-items:center; gap:0.3rem; font-weight:600;" title="Detach all selected assets from this app instance">🗑️ Detach All Selected</button>
           <button type="button" class="btn btn-outlined btn-sm" onclick="clearSelectedAssets()"
             style="font-size:0.8rem; padding:0.25rem 0.5rem;">
             Deselect
@@ -703,7 +708,9 @@
                   style="color:var(--md-sys-color-outline); font-size:0.72rem; font-style:italic;">No tags</span>
                 {% endif %}
                 <button type="button" class="btn-edit-tags-single"
-                  onclick="openSingleAssetTagModal('{{ asset.id }}', '{{ asset.name|escape }}')"
+                  data-asset-id="{{ asset.id }}"
+                  data-asset-name="{{ asset.name }}"
+                  onclick="openSingleAssetTagModal(this.dataset.assetId, this.dataset.assetName)"
                   title="Edit tags for this asset"
                   style="background:none; border:none; color:var(--md-sys-color-primary); cursor:pointer; font-size:0.75rem; padding:0.1rem 0.2rem; border-radius:4px; opacity:0.7;"
                   onmouseover="this.style.opacity='1'" onmouseout="this.style.opacity='0.7'">✏️</button>
@@ -757,19 +764,18 @@
                 </a>
                 <button type="button" class="btn btn-outlined btn-sm"
                   style="font-size:0.75rem; padding:0.15rem 0.45rem; min-height:28px;"
-                  onclick="promptCustomName('{{ asset.id }}', '{{ asset.name|escape }}')">
+                  data-asset-id="{{ asset.id }}"
+                  data-asset-name="{{ asset.name }}"
+                  onclick="promptCustomName(this.dataset.assetId, this.dataset.assetName)">
                   Rename
                 </button>
-                <form method="POST" action="/manager/instances/{{ instance.id }}/remove-reference"
-                  onsubmit="return confirm('Remove asset {{ asset.name|escape }} from your instance?');"
-                  style="margin:0; display:inline;">
-                  <input type="hidden" name="content_type" value="asset">
-                  <input type="hidden" name="reference_id" value="{{ asset.id }}">
-                  <button type="submit" class="btn btn-outlined btn-sm"
-                    style="font-size:0.75rem; padding:0.15rem 0.45rem; min-height:28px; color:var(--md-sys-color-error); border-color:var(--md-sys-color-error);">
-                    Remove
-                  </button>
-                </form>
+                <button type="button" class="btn btn-destructive-outlined btn-sm"
+                  style="font-size:0.75rem; padding:0.15rem 0.45rem; min-height:28px;"
+                  data-asset-id="{{ asset.id }}"
+                  data-asset-name="{{ asset.name }}"
+                  onclick="removeReference(this.dataset.assetId, this.dataset.assetName)">
+                  Detach
+                </button>
               </div>
             </td>
           </tr>
@@ -995,8 +1001,8 @@
 
 <script>const instanceId = {{ instance.id | tojson }};</script>
 <script src="/admin-assets/js/bulk_actions.js"></script>
-<script src="/admin-assets/js/instance_asset_selection.js?v=3"></script>
-<script src="/admin-assets/js/manager_instance_content.js?v=3"></script>
+<script src="/admin-assets/js/instance_asset_selection.js?v=4"></script>
+<script src="/admin-assets/js/manager_instance_content.js?v=4"></script>
 
 <!-- Rename Asset Modal -->
 <div id="renameAssetModal" class="asset-preview-modal-backdrop" style="display:none;"

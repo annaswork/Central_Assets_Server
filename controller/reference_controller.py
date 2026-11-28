@@ -23,7 +23,7 @@ from database.collections import (
 )
 from database.repository import InstanceRepository, instance_collection
 from utils.datetimes import utc_now
-from utils.errors import ConflictError, NotFoundError
+from utils.errors import ConflictError, NotFoundError, ValidationError
 from utils.ids import to_object_id
 from utils.sequencing import compute_next_sequence
 
@@ -672,6 +672,74 @@ async def remove_reference(
         }
 
     raise NotFoundError(f"Unsupported reference item type '{item_type}'")
+
+
+def _dedupe_ids(raw: list[str] | None) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in raw or []:
+        cid = str(item or "").strip()
+        if cid and cid not in seen:
+            seen.add(cid)
+            out.append(cid)
+    return out
+
+
+async def bulk_remove_references(
+    db: AsyncIOMotorDatabase,
+    app_instance_id: str,
+    *,
+    category_ids: list[str] | None = None,
+    subcategory_ids: list[str] | None = None,
+    asset_ids: list[str] | None = None,
+) -> dict[str, Any]:
+    """Detach selected categories, subcategories, and/or assets in a single app instance."""
+    cats = _dedupe_ids(category_ids)
+    subs = _dedupe_ids(subcategory_ids)
+    assets = _dedupe_ids(asset_ids)
+    if not cats and not subs and not assets:
+        raise ValidationError("Please select at least one category, subcategory, or asset to detach.")
+
+    try:
+        to_object_id(app_instance_id)
+        for item_id in (*cats, *subs, *assets):
+            to_object_id(item_id)
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from exc
+
+    totals = {"removed_categories": 0, "removed_subcategories": 0, "removed_assets": 0}
+    matched_any = False
+
+    for cat_id in cats:
+        try:
+            res = await remove_reference(db, app_instance_id, "category", cat_id)
+            matched_any = True
+            for k in totals:
+                totals[k] += int(res.get(k, 0))
+        except NotFoundError:
+            pass
+
+    for sub_id in subs:
+        try:
+            res = await remove_reference(db, app_instance_id, "subcategory", sub_id)
+            matched_any = True
+            for k in totals:
+                totals[k] += int(res.get(k, 0))
+        except NotFoundError:
+            pass
+
+    for asset_id in assets:
+        try:
+            res = await remove_reference(db, app_instance_id, "asset", asset_id)
+            matched_any = True
+            totals["removed_assets"] += int(res.get("removed_assets", 0))
+        except NotFoundError:
+            pass
+
+    if not matched_any:
+        raise NotFoundError("None of the selected items were found in this app instance.")
+
+    return {"success": True, **totals}
 
 
 async def get_unresolved_references(

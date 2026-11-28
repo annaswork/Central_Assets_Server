@@ -3,7 +3,7 @@
 > **Single Source of Truth** for the Creative Asset Library & App Instance Management Platform.  
 > **Purpose:** This document provides an exhaustive, authoritative reference for the architecture, data models, business logic, endpoints, asset processing pipelines, and chronological changelog of the entire codebase. Future modifications should reference this file directly without needing to re-analyze the entire codebase.
 >
-> **Last Updated:** November 26, 2026 (Manager Direct Uploads -> Central Sync, App-Level Content Editing + Admin Proposal Review, Non-Destructive Manager Deletion, and 2FA API Key Reveal)
+> **Last Updated:** November 28, 2026 (Subcategory Detach Confirmation Fix, Multi-Select Folder & Asset 'Detach All Selected', Manager Central Data Restrictions, and Restricted App-Local Duplicate Asset Fix)
 
 ---
 
@@ -280,12 +280,18 @@ Implemented in `controller/reference_controller.py` (`add_references`):
   - Sets `source_id: None`.
 
 ### 6.4 Detaching & Reference Removal
-- Endpoints:
+- **Single-Item Endpoints:**
+  - `DELETE /{admin|manager}/instances/{id}/super-categories/{super_id}`
   - `DELETE /{admin|manager}/instances/{id}/categories/{cat_id}`
   - `DELETE /{admin|manager}/instances/{id}/subcategories/{sub_id}`
   - `DELETE /{admin|manager}/instances/{id}/assets/{assetId}`
-- Soft-deletes (`deleted_at: utc_now()`) or removes references in a cascading fashion (detaching a category also detaches all child subcategories and assets in that instance).
-- **Central Library data is never modified or deleted.**
+- **Bulk Multi-Select Endpoint:**
+  - `POST /{admin|manager}/instances/{id}/bulk-detach` accepting `BulkDetachPayload` (`category_ids`, `subcategory_ids`, `asset_ids`) via `bulk_remove_references()` (`controller/reference_controller.py`).
+  - Deduplicates IDs, validates `ObjectId` inputs (`ValidationError` / HTTP `422` on invalid or empty selections), processes in `category -> subcategory -> asset` order so cascading parent category removal skips `NotFoundError` for already-detached descendant selections once at least one reference matches, and raises `NotFoundError` (`404`) when zero items exist in the instance.
+- **UI Confirmation & Selection Bars:**
+  - Single-item buttons (`Detach Folder`, subcategory `Detach`, asset `Detach`, and `detachSuperCategory`) pass metadata via HTML `data-*` attributes + `event.stopPropagation()` (preventing quote/apostrophe syntax errors inside inline `onclick` handlers) and confirm via `confirmWorkspaceAction()` (`templates/js/instance_asset_selection.js`) backed by HTML-escaped `showConfirmModal` (`templates/js/dialogs.js`) with native `confirm()` fallback.
+  - Multi-select checkboxes render `🗑️ Detach All Selected` in `#folderBulkActionsBar` (`#btnDetachSelectedFolders` -> `detachSelectedFolders()`) and `#assetBulkActionsBar` (`#btnDetachSelectedAssets` -> `detachSelectedAssets()`, shared across List and Block views).
+- Soft-deletes (`deleted_at: utc_now()`) or removes references in a cascading fashion within that app instance only. **Central Library data is never modified or deleted.**
 
 ### 6.5 Tagging, Reordering, and Monetization Overrides
 - **Bulk & Single Asset Tagging:** `POST /{admin|manager}/instances/{id}/assets/bulk-tags` supports `add`, `replace`, and `remove` operations across assets (in both List and Block views via `templates/js/instance_asset_selection.js`) with instant client DOM updates and loading dialog feedback (`withLoading()`).
@@ -361,6 +367,7 @@ Requires `admin_session` cookie.
 | `DELETE` | `/admin/instances/{id}/categories/{catId}` | Detach category folder from instance |
 | `DELETE` | `/admin/instances/{id}/subcategories/{subId}` | Detach subcategory folder from instance |
 | `DELETE` | `/admin/instances/{id}/assets/{assetId}` | Detach asset reference from instance |
+| `POST` | `/admin/instances/{id}/bulk-detach` | Batch detach selected categories, subcategories, and/or assets from instance |
 | `GET/POST` | `/admin/managers` | Approve/reject manager registrations, non-destructively delete managers (transferring apps & API keys to Admin), and assign instances |
 | `POST` | `/admin/managers/{id}/central-access` | Toggle a manager's `can_access_central_data` flag (`Allowed` / `Restricted`) to block/restore Central Data viewing & importing |
 | `GET/POST` | `/admin/messages` | Admin-manager messaging threads, central creation/update proposal diff review (`apply-proposal`, `dismiss-proposal`) |
@@ -396,6 +403,7 @@ Requires `manager_session` cookie. Central Data endpoints (`/super-categories`, 
 | `DELETE` | `/manager/instances/{id}/categories/{cat_id}` | Detach category folder and child items from instance (central untouched) |
 | `DELETE` | `/manager/instances/{id}/subcategories/{sub_id}` | Detach subcategory folder from instance (central untouched) |
 | `DELETE` | `/manager/instances/{id}/assets/{assetId}` | Detach individual asset from instance (central untouched) |
+| `POST` | `/manager/instances/{id}/bulk-detach` | Batch detach selected categories, subcategories, and/or assets (central untouched) |
 | `PATCH` | `/manager/instances/{id}/assets/{assetId}/override` | Update sequence, flags, credits, name (with optional `propose_to_central`), description, `thumbnail_url`, `more_fields`, tags |
 | `PATCH` | `/manager/instances/{id}/folders/{folder_type}/{folder_id}/override` | Update folder `is_enabled`, `is_premium`, `is_rewarded`, `name`, `thumbnail_url`, `image_url`, or `tags` |
 | `POST` | `/manager/instances/{id}/folders/{folder_type}/{folder_id}/reset-override` | Clear app-level folder overrides back to Central defaults |
@@ -789,6 +797,17 @@ Requires `manager_session` cookie. Central Data endpoints (`/super-categories`, 
   - Fixed `'Not Found'` errors caused by hardcoded `/admin/assets/{id}/frames` links on instance asset edits (`instance_assets` IDs) and hidden preview modal links. Added `GET/POST /manager/instances/{instance_id}/assets/{asset_id}/frames` and `GET/POST /admin/instances/{id}/assets/{asset_id}/frames` backed by shared `apply_frame_editor_save()`, `find_frame_block_key()` (supporting custom frame keys), and partial-update preservation in `save_app_level_asset_edit_and_notify()`.
   - Updated `form_multi.html` (`openFrameInteractiveEditor`) to automatically upload & save staged frame photos before entering the editor, and enabled scoped `Interactive Editor 🖼️` + `Edit` links in `asset_preview_modal.js` for `/manager/instances/*` and `/admin/instances/*`.
 
+### Update 32: Fix Subcategory Detach Confirmation & Add Multi-Select `Detach All Selected` (Admin & Manager)
+- **Root Cause & Single-Item Detach Fix (`templates/instances/content.html`, `templates/manager/instances/content.html`, `templates/js/instance_asset_selection.js`):**
+  - Inline Jinja interpolation (`onclick="detachSubcategoryFolder('{{ sub.id }}', '{{ sub.name }}')"`) threw JavaScript syntax errors when folder or asset names contained apostrophes or quotes (e.g. `Valentine's Day`), silently suppressing confirmation dialogs and requests.
+  - Replaced inline name string arguments across Category `Detach Folder`, Subcategory `Detach`, Asset `Detach` / `Rename`, and Manager `openSingleAssetTagModal` buttons with HTML `data-*` attributes + `this.dataset.*` (`event.stopPropagation()` on folder controls).
+  - Unified `detachCategoryFolder()`, `detachSubcategoryFolder()`, `removeReference()`, `detachSelectedFolders()`, and `detachSelectedAssets()` into shared `templates/js/instance_asset_selection.js` (removing duplicates from `instance_content.js` and `manager_instance_content.js`), backed by `confirmWorkspaceAction()` using HTML-escaped `showConfirmModal` (`templates/js/dialogs.js`) with native `confirm()` fallback (`?v=4` cache busting). Updated `detachSuperCategory` in `templates/partials/instance_super_categories.html` identically.
+- **Multi-Select `Detach All Selected` Backend & UI (`database/models/instance_content.py`, `controller/reference_controller.py`, `router/admin/instance_routes.py`, `router/manager/instance_routes.py`):**
+  - Added `BulkDetachPayload` and `bulk_remove_references()` (`category -> subcategory -> asset` execution order so parent category cascades cleanly ignore already-removed child selections once any item matches, strict `ObjectId` -> `ValidationError` / `422` handling, and non-destructive central catalog preservation).
+  - Exposed `POST /admin/instances/{id}/bulk-detach` and `POST /manager/instances/{instance_id}/bulk-detach` (protected by `verify_manager_instance_access`).
+  - Added `#btnDetachSelectedFolders` (`🗑️ Detach All Selected`) to `#folderBulkActionsBar` (`templates/partials/instance_super_categories.html`) and `#btnDetachSelectedAssets` (`🗑️ Detach All Selected`) to `#assetBulkActionsBar` (Admin & Manager `content.html`, active across both List and Block views).
+- **Verified:** Covered by `tests/test_bulk_detach.py` plus headless Chromium E2E checks across Admin and Manager portals (`Valentine's Day` single detach cancel/confirm, multi-folder detach with special characters & mixed category+child cascade, List + Block view asset bulk detach, and Central Library integrity).
+
 ---
 
 ## 9. Project Directory Tree & Key File Map
@@ -860,7 +879,7 @@ Requires `manager_session` cookie. Central Data endpoints (`/super-categories`, 
 │   │   ├── tier_distribution.js     # Shared tier distribution & bulk subcategory modal logic
 │   │   ├── instance_content.js      # Admin instance content DOM/AJAX handlers
 │   │   ├── manager_instance_content.js # Manager instance content DOM/AJAX handlers
-│   │   ├── instance_asset_selection.js # Shared list/block checkbox swipe selection & loading modal
+│   │   ├── instance_asset_selection.js # Shared list/block checkbox swipe selection, confirmation & single/bulk detach logic
 │   │   ├── asset_preview_modal.js   # Central & instance preview modal + inline override toggles
 │   │   ├── bulk_actions.js          # Asset/folder bulk selection & tag bar actions
 │   │   ├── csv_update_modal.js      # CSV column update modal logic
@@ -872,6 +891,7 @@ Requires `manager_session` cookie. Central Data endpoints (`/super-categories`, 
 │   ├── instances/                   # Admin instance list, form, content, picker, unresolved
 │   └── manager/                     # Manager portal templates matching Admin views
 ├── tests/                           # Regression & feature verification scripts (run via .venv/bin/python)
+│   ├── test_bulk_detach.py          # Single subcategory detach & Admin/Manager bulk-detach cascade/authz tests
 │   ├── test_bulk_single_blocks.py   # Bulk Single-File Add block rename, grouping & enrichment
 │   ├── test_manager_uploads_and_deletion.py # Manager direct uploads, app overrides, asset proposals & non-destructive deletion
 │   ├── test_api_key_reveal_2fa.py   # 2FA API key reveal (Admin, Manager, legacy keys, cross-tenant isolation)
@@ -930,7 +950,7 @@ Requires `manager_session` cookie. Central Data endpoints (`/super-categories`, 
 |---|---|---|
 | **Manager Central Data Security Control** | `database/models/manager_user.py`, `controller/manager_controller.py`, `controller/admin_manager_controller.py`, `router/admin/manager_admin_routes.py`, `router/manager/{central_data,instance,dashboard,message,upload}_routes.py`, `middlewares/{authorization,notifications}_middleware.py`, `templates/admin/managers/list.html`, `templates/manager/{base,central_restricted}.html` | `.venv/bin/python tests/test_manager_central_access_control.py` |
 | **New Asset Media Format / `more_fields` Block Type** | 1. `config/constants.py` (extensions/MIME)<br>2. `database/models/more_fields.py` (`TypedBlock`)<br>3. `controller/asset_controller.py` (`ASSET_TYPE_RULES`, `enrich_more_fields_metadata`)<br>4. `templates/assets/form_single.html` (`DATA_TYPE_CONFIG`, `classifyFile`, `buildBlocks`) & `form_multi.html` (`normalizeBlock`, serialization) | `.venv/bin/python tests/test_asset_type_rules.py`<br>`.venv/bin/python tests/test_bulk_single_blocks.py` |
-| **Instance Working-Set / Picker / Folder Features (Admin + Manager)** | 1. `controller/instance_workspace_controller.py` (`build_instance_content`, `build_picker_page`, folder helpers)<br>2. `router/admin/instance_routes.py` & `router/manager/instance_routes.py` (thin route wrappers)<br>3. `templates/partials/*.html` + `templates/js/instance_content.js` / `manager_instance_content.js` | `.venv/bin/python tests/test_instance_workspace.py`<br>`.venv/bin/python tests/test_shared_subfolder.py`<br>`.venv/bin/python tests/test_instance_isolation.py` |
+| **Instance Working-Set / Picker / Folder / Detach Features (Admin + Manager)** | 1. `controller/instance_workspace_controller.py` & `controller/reference_controller.py` (`bulk_remove_references`)<br>2. `router/admin/instance_routes.py` & `router/manager/instance_routes.py` (thin route wrappers + `bulk-detach`)<br>3. `templates/partials/*.html` + `templates/js/instance_asset_selection.js` / `instance_content.js` / `manager_instance_content.js` | `.venv/bin/python tests/test_instance_workspace.py`<br>`.venv/bin/python tests/test_shared_subfolder.py`<br>`.venv/bin/python tests/test_bulk_detach.py`<br>`.venv/bin/python tests/test_instance_isolation.py` |
 | **Monetization, Folder Tags, or Tier Distribution Rules** | 1. `database/models/instance_content.py` (payload schemas)<br>2. `controller/override_controller.py` (`compute_tier_distribution`, `distribute_item_tiers`, `bulk_distribute_subcategory_assets`, `bulk_update_folder_tags`)<br>3. `controller/catalog_controller.py` (project persisted fields/settings)<br>4. `templates/partials/tier_distribution_modal.html` + `templates/js/tier_distribution.js`<br>5. `router/{admin,manager}/instance_routes.py` & `router/v1/instance_content_router.py` | `.venv/bin/python tests/test_tier_distribution.py`<br>`.venv/bin/python tests/test_bulk_folder_tags.py`<br>`node --check` on modified `templates/js/*.js` |
 | **App Instance CRUD & API Key Scoping / 2FA Reveal** | 1. `database/models/app_instance.py`, `database/models/api_key.py`<br>2. `authorization/encryption.py`, `authorization/api_key.py`, `authorization/instance_guard.py`<br>3. `controller/authorization_controller.py`, `controller/manager_controller.py` (`verify_actor_2fa`, reveal helpers)<br>4. `templates/partials/reveal_api_key_modal.html`, `templates/keys/list.html`, `templates/manager/keys/list.html` | `.venv/bin/python tests/test_api_key_isolation.py`<br>`.venv/bin/python tests/test_api_key_reveal_2fa.py` |
 | **Manager Authoring, App Overrides, Proposals & Manager Lifecycle** | 1. `controller/manager_upload_controller.py`, `router/manager/upload_routes.py`<br>2. `controller/admin_manager_controller.py` (`delete_manager_account`, `apply_message_proposal_to_central`, `dismiss_message_proposal`)<br>3. `templates/partials/edit_folder_modal.html`, `templates/admin/messages/index.html`, `templates/assets/form_{single,multi}.html` | `.venv/bin/python tests/test_manager_uploads_and_deletion.py`<br>`.venv/bin/python tests/test_instance_isolation.py` |

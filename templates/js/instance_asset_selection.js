@@ -68,6 +68,194 @@ async function withLoading(message, fn) {
   }
 }
 
+function _workspacePortalBase() {
+  return window.location.pathname.startsWith('/manager') ? '/manager' : '/admin';
+}
+
+function _escapeWorkspaceHtml(str) {
+  if (typeof escapeHtml === 'function') return escapeHtml(str);
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+}
+
+function _notifyWorkspace(message, type = 'info') {
+  if (typeof showToast === 'function') showToast(message, type);
+  else if (type === 'error') alert(message);
+}
+
+// Promise-based confirmation modal backed by dialogs.js showConfirmModal(), with native confirm() fallback.
+function confirmWorkspaceAction({ title, bodyHtml, confirmText = 'Detach', isCritical = true, fallbackText }) {
+  if (typeof showConfirmModal === 'function') {
+    return new Promise(resolve => {
+      let settled = false;
+      const done = val => {
+        if (settled) return;
+        settled = true;
+        resolve(val);
+      };
+      showConfirmModal({
+        title,
+        body: bodyHtml,
+        confirmText,
+        cancelText: 'Cancel',
+        isCritical,
+        onConfirm: () => done(true),
+        onCancel: () => done(false),
+      });
+    });
+  }
+  return Promise.resolve(window.confirm(fallbackText || title));
+}
+
+async function detachCategoryFolder(catId, catName) {
+  const safeLabel = catName ? `"${catName}"` : 'this category folder';
+  const confirmed = await confirmWorkspaceAction({
+    title: 'Detach Category Folder',
+    bodyHtml: `Detach folder <strong>${_escapeWorkspaceHtml(safeLabel)}</strong> and all its referenced sub-folders and assets from this app instance?<br><br><span style="font-size:0.85rem; color:var(--md-sys-color-on-surface-variant);">Central library data remains untouched.</span>`,
+    confirmText: 'Detach Folder',
+    fallbackText: `Detach folder ${safeLabel} and all its referenced sub-folders and assets from this app instance? Central data remains untouched.`,
+  });
+  if (!confirmed) return;
+
+  try {
+    const res = await withLoading('Detaching category folder…', () =>
+      fetch(`${_workspacePortalBase()}/instances/${instanceId}/categories/${catId}`, { method: 'DELETE' })
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.message || 'Failed to detach category folder');
+    window.location.reload();
+  } catch (err) {
+    _notifyWorkspace('Error detaching folder: ' + err.message, 'error');
+  }
+}
+
+async function detachSubcategoryFolder(subId, subName) {
+  const safeLabel = subName ? `"${subName}"` : 'this sub-folder';
+  const confirmed = await confirmWorkspaceAction({
+    title: 'Detach Sub-folder',
+    bodyHtml: `Detach sub-folder <strong>${_escapeWorkspaceHtml(safeLabel)}</strong> and its referenced assets from this app instance?<br><br><span style="font-size:0.85rem; color:var(--md-sys-color-on-surface-variant);">Central library data remains untouched.</span>`,
+    confirmText: 'Detach Sub-folder',
+    fallbackText: `Detach sub-folder ${safeLabel} and its referenced assets from this app instance? Central data remains untouched.`,
+  });
+  if (!confirmed) return;
+
+  try {
+    const res = await withLoading('Detaching sub-folder…', () =>
+      fetch(`${_workspacePortalBase()}/instances/${instanceId}/subcategories/${subId}`, { method: 'DELETE' })
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.message || 'Failed to detach sub-folder');
+    window.location.reload();
+  } catch (err) {
+    _notifyWorkspace('Error detaching sub-folder: ' + err.message, 'error');
+  }
+}
+
+async function removeReference(assetId, assetName) {
+  const labelHtml = assetName
+    ? `Detach asset <strong>${_escapeWorkspaceHtml(`"${assetName}"`)}</strong> from this app instance?`
+    : 'Remove this asset reference from the current app instance?';
+  const confirmed = await confirmWorkspaceAction({
+    title: 'Detach Asset',
+    bodyHtml: `${labelHtml}<br><br><span style="font-size:0.85rem; color:var(--md-sys-color-on-surface-variant);">Central library data remains untouched.</span>`,
+    confirmText: 'Detach Asset',
+    fallbackText: assetName
+      ? `Detach asset "${assetName}" from this app instance? Central data remains untouched.`
+      : 'Remove this asset reference from the current app instance? The central asset will remain untouched.',
+  });
+  if (!confirmed) return;
+
+  try {
+    const res = await withLoading('Detaching asset…', () =>
+      fetch(`${_workspacePortalBase()}/instances/${instanceId}/assets/${assetId}`, { method: 'DELETE' })
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.message || 'Failed to remove asset reference');
+    window.location.reload();
+  } catch (err) {
+    _notifyWorkspace('Error detaching asset: ' + err.message, 'error');
+  }
+}
+
+async function detachSelectedFolders() {
+  if (typeof selectedFolderItems === 'undefined' || selectedFolderItems.size === 0) {
+    _notifyWorkspace('Please select at least one category or subcategory first.', 'error');
+    return;
+  }
+  const categoryIds = [];
+  const subcategoryIds = [];
+  selectedFolderItems.forEach(item => {
+    if (item.type === 'category') categoryIds.push(item.id);
+    else if (item.type === 'subcategory') subcategoryIds.push(item.id);
+  });
+
+  const parts = [];
+  if (categoryIds.length > 0) {
+    parts.push(`${categoryIds.length} categor${categoryIds.length === 1 ? 'y' : 'ies'}`);
+  }
+  if (subcategoryIds.length > 0) {
+    parts.push(`${subcategoryIds.length} subcategor${subcategoryIds.length === 1 ? 'y' : 'ies'}`);
+  }
+  const summary = parts.join(' and ');
+  const total = categoryIds.length + subcategoryIds.length;
+  const confirmed = await confirmWorkspaceAction({
+    title: 'Detach All Selected Folders',
+    bodyHtml: `Detach <strong>${total}</strong> selected item(s) (<strong>${_escapeWorkspaceHtml(summary)}</strong>) and all child assets inside them from this app instance?<br><br><span style="font-size:0.85rem; color:var(--md-sys-color-on-surface-variant);">Central library data remains untouched.</span>`,
+    confirmText: `Detach All (${total})`,
+    fallbackText: `Detach ${total} selected item(s) (${summary}) and their referenced child assets from this app instance? Central data remains untouched.`,
+  });
+  if (!confirmed) return;
+
+  try {
+    const res = await withLoading(`Detaching ${total} selected folder(s)…`, () =>
+      fetch(`${_workspacePortalBase()}/instances/${instanceId}/bulk-detach`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ category_ids: categoryIds, subcategory_ids: subcategoryIds }),
+      })
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.message || 'Failed to detach selected folders');
+    window.location.reload();
+  } catch (err) {
+    _notifyWorkspace('Error detaching selected folders: ' + err.message, 'error');
+  }
+}
+
+async function detachSelectedAssets() {
+  const assetIds = [...selectedAssetIds];
+  if (assetIds.length === 0) {
+    _notifyWorkspace('Please select at least one asset first.', 'error');
+    return;
+  }
+  const confirmed = await confirmWorkspaceAction({
+    title: 'Detach All Selected Assets',
+    bodyHtml: `Detach <strong>${assetIds.length}</strong> selected asset(s) from this app instance?<br><br><span style="font-size:0.85rem; color:var(--md-sys-color-on-surface-variant);">Central library data remains untouched.</span>`,
+    confirmText: `Detach All (${assetIds.length})`,
+    fallbackText: `Detach ${assetIds.length} selected asset(s) from this app instance? Central data remains untouched.`,
+  });
+  if (!confirmed) return;
+
+  try {
+    const res = await withLoading(`Detaching ${assetIds.length} selected asset(s)…`, () =>
+      fetch(`${_workspacePortalBase()}/instances/${instanceId}/bulk-detach`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ asset_ids: assetIds }),
+      })
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.message || 'Failed to detach selected assets');
+    window.location.reload();
+  } catch (err) {
+    _notifyWorkspace('Error detaching selected assets: ' + err.message, 'error');
+  }
+}
+
 // Prevent HTML5 draggable parent cards (category/subcategory folders) from hijacking pointer clicks on inner buttons/controls.
 (function initDraggableCardControlGuard() {
   const CARD_SELECTOR = '.manager-cat-card, .manager-sub-card, .admin-cat-card, .admin-sub-card, .folder-card, .instance-cat-card, .instance-sub-card, [data-draggable-card]';

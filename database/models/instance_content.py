@@ -24,6 +24,12 @@ class ReferenceCopyPayload(BaseModel):
     include_overrides: bool = True
 
 
+class BulkDetachPayload(BaseModel):
+    category_ids: list[str] = Field(default_factory=list)
+    subcategory_ids: list[str] = Field(default_factory=list)
+    asset_ids: list[str] = Field(default_factory=list)
+
+
 class InstanceContentUpdate(BaseModel):
     is_enabled: bool | None = None
     sequence: int | None = None
