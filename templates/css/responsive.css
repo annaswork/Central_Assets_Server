@@ -197,3 +197,78 @@ html.sidebar-collapsed .nav-drawer {
     margin-right: 1rem;
   }
 }
+
+/* API Keys Tables: stack cleanly into cards before narrow tablet/rail widths can force horizontal scrolling */
+@media (max-width: 1000px) {
+  .api-keys-table {
+    table-layout: auto;
+  }
+
+  .api-keys-table thead {
+    display: none;
+  }
+
+  .api-keys-table,
+  .api-keys-table tbody,
+  .api-keys-table tr,
+  .api-keys-table td {
+    display: block;
+    width: 100% !important;
+  }
+
+  .api-keys-table tr {
+    margin-bottom: 0.75rem;
+    background-color: var(--md-sys-color-surface);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    border-radius: var(--radius-md);
+    padding: 0.55rem 0.85rem;
+    box-shadow: var(--md-sys-elevation-1);
+  }
+
+  .api-keys-table tbody tr:last-child {
+    margin-bottom: 0;
+  }
+
+  .api-keys-table td {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem 0.75rem;
+    padding: 0.45rem 0 !important;
+    border-bottom: 1px solid var(--md-sys-color-outline-variant);
+    text-align: right !important;
+  }
+
+  .api-keys-table td:last-child {
+    border-bottom: none;
+  }
+
+  .api-keys-table td[data-label]::before {
+    content: attr(data-label);
+    font-weight: 600;
+    font-size: 0.8rem;
+    color: var(--md-sys-color-on-surface-variant);
+    text-align: left;
+    flex-shrink: 0;
+  }
+
+  .api-keys-table td.api-keys-empty-cell {
+    display: block;
+    text-align: center !important;
+    padding: 1.5rem 0.75rem !important;
+  }
+
+  .api-keys-table td.api-keys-empty-cell::before {
+    display: none;
+  }
+
+  .api-keys-table .api-key-scopes-list,
+  .api-keys-table .api-key-actions {
+    justify-content: flex-end;
+  }
+
+  .api-keys-table .api-key-limit-form {
+    align-items: flex-end;
+  }
+}

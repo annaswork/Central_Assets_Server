@@ -21,70 +21,65 @@
 <!-- API Keys Table -->
 <div class="card" style="padding:0; overflow:hidden;">
   <div class="table-responsive">
-    <table class="data-table">
+    <table class="data-table api-keys-table api-keys-table--manager">
       <thead>
         <tr>
-          <th>Key Prefix</th>
-          <th>Description</th>
-          <th>App Instance</th>
-          <th style="width:140px; text-align:center;">Rate Limit</th>
-          <th style="width:120px; text-align:center;">Status</th>
-          <th style="width:150px;">Created</th>
-          <th style="width:180px; text-align:right;">Actions</th>
+          <th class="col-key-info">Key &amp; Prefix</th>
+          <th class="col-key-app">App Instance</th>
+          <th class="col-key-limits">Rate Limits</th>
+          <th class="col-key-status">Status</th>
+          <th class="col-key-created">Created</th>
+          <th class="col-key-actions">Actions</th>
         </tr>
       </thead>
       <tbody>
         {% if keys and keys|length > 0 %}
           {% for k in keys %}
             <tr>
-              <td>
-                <code style="font-weight:700;">{{ k.key_prefix }}...</code>
-              </td>
-              <td>
-                <div style="font-weight:600;">{{ k.name }}</div>
-                {% if k.is_admin_issued %}
-                  <div style="margin-top:0.25rem;">
-                    <span class="badge" style="font-size:0.7rem; background:var(--md-sys-color-primary-container); color:var(--md-sys-color-on-primary-container);" title="Created by Admin for this accessible app">
+              <td class="col-key-info" data-label="Key &amp; Prefix">
+                <div class="api-key-title">{{ k.name }}</div>
+                <div class="api-key-meta">
+                  <code class="api-key-prefix" title="{{ k.key_prefix }}">{{ k.key_prefix }}...</code>
+                  {% if k.is_admin_issued %}
+                    <span class="badge api-key-badge-wrap" style="font-size:0.68rem; background:var(--md-sys-color-primary-container); color:var(--md-sys-color-on-primary-container);" title="Created by Admin for this accessible app">
                       🛡️ Issued by Admin
                     </span>
-                  </div>
-                {% elif not k.is_own_key %}
-                  <div style="margin-top:0.25rem;">
-                    <span class="badge" style="font-size:0.7rem; background:var(--md-sys-color-surface-container-high);" title="Shared app instance key">
+                  {% elif not k.is_own_key %}
+                    <span class="badge api-key-badge-wrap" style="font-size:0.68rem; background:var(--md-sys-color-surface-container-high);" title="Shared app instance key">
                       🤝 Shared App Key
                     </span>
-                  </div>
-                {% endif %}
+                  {% endif %}
+                </div>
               </td>
-              <td>
-                <span class="badge" style="background:var(--md-sys-color-surface-container-high);">
+              <td class="col-key-app" data-label="App Instance">
+                <span class="badge api-key-badge-wrap" style="background:var(--md-sys-color-surface-container-high);" title="{{ k.app_name }}">
                   📱 {{ k.app_name }}
                 </span>
               </td>
-              <td style="text-align:center;">
+              <td class="col-key-limits" data-label="Rate Limits">
                 <div>
-                  <span style="font-weight:700; font-size:0.95rem;">{{ k.rate_limit_per_min or 60 }}</span>
-                  <span style="font-size:0.75rem; color:var(--md-sys-color-outline);">/min (User IP)</span>
+                  <span style="font-weight:700; font-size:0.88rem;">{{ k.rate_limit_per_min or 60 }}</span>
+                  <span style="font-size:0.72rem; color:var(--md-sys-color-outline);">/m (IP)</span>
                 </div>
-                <div style="font-size:0.8rem; color:var(--md-sys-color-primary); font-weight:600; margin-top:0.25rem;">
+                <div style="font-size:0.78rem; color:var(--md-sys-color-primary); font-weight:600; margin-top:0.18rem;">
                   ⚡ {{ "{:,}".format(k.app_surge_ceiling_per_min or 10000) }}
-                  <span style="font-size:0.72rem; color:var(--md-sys-color-outline); font-weight:normal;">/min (Surge)</span>
+                  <span style="font-size:0.7rem; color:var(--md-sys-color-outline); font-weight:normal;">/m (Surge)</span>
                 </div>
               </td>
-              <td style="text-align:center;">
+              <td class="col-key-status" data-label="Status">
                 {% if k.is_revoked %}
-                  <span class="badge badge-error">Revoked</span>
+                  <span class="badge badge-error" style="font-size:0.74rem; padding:0.2rem 0.5rem;">Revoked</span>
                 {% elif k.is_active %}
-                  <span class="badge badge-success">Active</span>
+                  <span class="badge badge-success" style="font-size:0.74rem; padding:0.2rem 0.5rem;">Active</span>
                 {% else %}
-                  <span class="badge badge-warning">Inactive</span>
+                  <span class="badge badge-warning" style="font-size:0.74rem; padding:0.2rem 0.5rem;">Inactive</span>
                 {% endif %}
               </td>
-              <td style="color:var(--md-sys-color-on-surface-variant); font-size:0.85rem;">
+              <td class="col-key-created api-key-created-cell" data-label="Created">
                 {{ k.created_at|format_datetime }}
               </td>
-              <td style="text-align:right;">
-                <div style="display:inline-flex; gap:0.35rem; align-items:center;">
+              <td class="col-key-actions" data-label="Actions">
+                <div class="api-key-actions">
                   <button type="button" class="btn btn-outlined btn-sm"
                           style="color:var(--md-sys-color-primary); border-color:var(--md-sys-color-outline-variant);"
                           data-key-id="{{ k.id }}"
@@ -128,7 +123,7 @@
           {% endfor %}
         {% else %}
           <tr>
-            <td colspan="7" style="text-align:center; padding:3rem 1rem; color:var(--md-sys-color-on-surface-variant);">
+            <td colspan="6" class="api-keys-empty-cell" style="text-align:center; padding:3rem 1rem; color:var(--md-sys-color-on-surface-variant);">
               <div style="font-size:2rem; margin-bottom:0.5rem;">🔑</div>
               <div style="font-weight:600;">No API keys issued yet</div>
               <div style="font-size:0.9rem; margin-top:0.25rem;">Generate an API key to allow client applications to consume assets.</div>

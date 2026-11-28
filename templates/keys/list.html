@@ -71,76 +71,68 @@
     <h3 style="margin:0;">Existing Access Keys ({{ keys|length }})</h3>
   </div>
 
-  <table class="data-table">
+  <table class="data-table api-keys-table api-keys-table--admin">
     <thead>
       <tr>
-        <th>Key Name</th>
-        <th>Prefix</th>
-        <th>Instance Context</th>
-        <th>Scopes</th>
-        <th style="text-align:center;">Dual Rate Limits</th>
-        <th>Status</th>
-        <th style="text-align:right;">Actions</th>
+        <th class="col-key-info">Key &amp; Prefix</th>
+        <th class="col-key-app">Instance Context</th>
+        <th class="col-key-scopes">Scopes</th>
+        <th class="col-key-limits">Dual Rate Limits</th>
+        <th class="col-key-status">Status</th>
+        <th class="col-key-actions">Actions</th>
       </tr>
     </thead>
     <tbody>
       {% for k in keys %}
         <tr>
-          <td>
-            <strong>{{ k.name }}</strong>
-            {% if k.previous_owner_username %}
-              <div style="margin-top:0.2rem;">
-                <span class="badge badge-neutral" style="font-size:0.7rem;" title="Previous manager account was deleted; rights transferred to Admin">
+          <td class="col-key-info" data-label="Key &amp; Prefix">
+            <div class="api-key-title">{{ k.name }}</div>
+            <div class="api-key-meta">
+              <code class="api-key-prefix" title="{{ k.key_prefix or k.prefix }}">{{ k.key_prefix or k.prefix }}...</code>
+              {% if k.previous_owner_username %}
+                <span class="badge badge-neutral api-key-badge-wrap" style="font-size:0.68rem;" title="Previous manager account was deleted; rights transferred to Admin">
                   Transferred from {{ k.previous_owner_username }}
                 </span>
-              </div>
-            {% endif %}
+              {% endif %}
+            </div>
           </td>
-          <td><code>{{ k.key_prefix or k.prefix }}...</code></td>
-          <td>
+          <td class="col-key-app" data-label="Instance Context">
             {% if k.app_name %}
-              <span class="badge badge-primary" title="{{ k.app_instance_id or k.appInstanceId }}">📱 {{ k.app_name }}</span>
+              <span class="badge badge-primary api-key-badge-wrap" title="{{ k.app_name }} ({{ k.app_instance_id or k.appInstanceId }})">📱 {{ k.app_name }}</span>
             {% elif k.appInstanceId or k.app_instance_id %}
-              <span class="badge badge-primary">Instance: {{ k.appInstanceId or k.app_instance_id }}</span>
+              <span class="badge badge-primary api-key-badge-wrap" title="{{ k.appInstanceId or k.app_instance_id }}">Instance: {{ k.appInstanceId or k.app_instance_id }}</span>
             {% else %}
-              <span style="color:var(--md-sys-color-on-surface-variant); font-size:0.85rem;">Global</span>
+              <span style="color:var(--md-sys-color-on-surface-variant); font-size:0.84rem;">Global</span>
             {% endif %}
           </td>
-          <td>
-            <div style="display:flex; flex-wrap:wrap; gap:0.25rem; max-width:280px;">
+          <td class="col-key-scopes" data-label="Scopes">
+            <div class="api-key-scopes-list">
               {% for sc in k.scopes %}
-                <span class="badge badge-success" style="font-size:0.75rem;">{{ sc }}</span>
+                <span class="badge badge-success api-key-scope-pill">{{ sc }}</span>
               {% endfor %}
             </div>
           </td>
-          <td style="text-align:center;">
-            <form method="POST" action="/admin/keys/{{ k.id }}/rate-limit"
-                  style="display:inline-flex; flex-direction:column; align-items:center; gap:0.35rem; justify-content:center;">
-              <div style="display:flex; align-items:center; gap:0.25rem;">
-                <span style="font-size:0.72rem; color:var(--md-sys-color-on-surface-variant); width:46px; text-align:right;">User IP:</span>
+          <td class="col-key-limits" data-label="Dual Rate Limits">
+            <form method="POST" action="/admin/keys/{{ k.id }}/rate-limit" class="api-key-limit-form">
+              <div class="api-key-limit-row">
+                <span class="api-key-limit-label" title="User IP limit (req/min)">IP:</span>
                 <input type="number" name="rate_limit_per_min"
+                       class="api-key-limit-input"
                        value="{{ k.rateLimitPerMin or k.rate_limit_per_min or 60 }}"
                        min="1" max="100000" step="1"
-                       style="width:68px; height:26px; padding:0.1rem 0.25rem; font-size:0.8rem;
-                              border:1px solid var(--md-sys-color-outline-variant); border-radius:6px;
-                              text-align:center; background:var(--md-sys-color-surface-container-low);
-                              color:var(--md-sys-color-on-surface);"
                        id="rateInput_{{ k.id }}"
                        onchange="document.getElementById('rateSave_{{ k.id }}').style.display='inline-flex'">
-                <span style="font-size:0.72rem; color:var(--md-sys-color-on-surface-variant);">/m</span>
+                <span class="api-key-limit-unit">/m</span>
               </div>
-              <div style="display:flex; align-items:center; gap:0.25rem;">
-                <span style="font-size:0.72rem; color:var(--md-sys-color-on-surface-variant); width:46px; text-align:right;">Surge:</span>
+              <div class="api-key-limit-row">
+                <span class="api-key-limit-label" title="App surge ceiling (req/min)">Surge:</span>
                 <input type="number" name="app_surge_ceiling_per_min"
+                       class="api-key-limit-input"
                        value="{{ k.appSurgeCeilingPerMin or k.app_surge_ceiling_per_min or 10000 }}"
                        min="10" max="1000000" step="10"
-                       style="width:68px; height:26px; padding:0.1rem 0.25rem; font-size:0.8rem;
-                              border:1px solid var(--md-sys-color-outline-variant); border-radius:6px;
-                              text-align:center; background:var(--md-sys-color-surface-container-low);
-                              color:var(--md-sys-color-on-surface);"
                        id="surgeInput_{{ k.id }}"
                        onchange="document.getElementById('rateSave_{{ k.id }}').style.display='inline-flex'">
-                <span style="font-size:0.72rem; color:var(--md-sys-color-on-surface-variant);">/m</span>
+                <span class="api-key-limit-unit">/m</span>
               </div>
               <button type="submit" id="rateSave_{{ k.id }}"
                       class="btn btn-primary"
@@ -150,36 +142,45 @@
               </button>
             </form>
           </td>
-          <td>
+          <td class="col-key-status" data-label="Status">
             {% if k.is_revoked or k.revoked_at or not k.is_active or k.isRevoked %}
-              <span class="badge badge-error">Revoked</span>
+              <span class="badge badge-error" style="font-size:0.74rem; padding:0.2rem 0.5rem;">Revoked</span>
             {% else %}
-              <span class="badge badge-success">Active</span>
+              <span class="badge badge-success" style="font-size:0.74rem; padding:0.2rem 0.5rem;">Active</span>
             {% endif %}
           </td>
-          <td style="text-align:right;">
-            <div style="display:inline-flex; align-items:center; gap:0.4rem; justify-content:flex-end;">
+          <td class="col-key-actions" data-label="Actions">
+            <div class="api-key-actions">
               <button type="button" class="btn btn-outlined"
-                      style="min-height:30px; padding:0.2rem 0.65rem; font-size:0.8rem; color:var(--md-sys-color-primary); border-color:var(--md-sys-color-outline-variant);"
-                      onclick="openRevealApiKeyModal('{{ k.id }}', '{{ k.name|escape }}', '{{ (k.key_prefix or k.prefix or '')|escape }}')"
+                      style="color:var(--md-sys-color-primary); border-color:var(--md-sys-color-outline-variant);"
+                      data-key-id="{{ k.id }}"
+                      data-key-name="{{ k.name|escape }}"
+                      data-key-prefix="{{ (k.key_prefix or k.prefix or '')|escape }}"
+                      onclick="openRevealApiKeyModal(this.dataset.keyId, this.dataset.keyName, this.dataset.keyPrefix)"
                       title="View full API key after 2FA verification">
                 🔑 View Key
               </button>
               {% if not (k.is_revoked or k.revoked_at or not k.is_active or k.isRevoked) %}
-                <form method="POST" action="/admin/keys/{{ k.id }}/revoke" style="display:inline;" onsubmit="return confirm('Revoke key {{ k.name }}? Any client using this key will immediately be rejected.');">
-                  <button type="submit" class="btn btn-outlined btn-warning-outlined" style="min-height:30px; padding:0.2rem 0.65rem; font-size:0.8rem; border-color:#f59e0b; color:#f59e0b;" title="Revoke API Key">
+                <form method="POST" action="/admin/keys/{{ k.id }}/revoke" style="display:inline;"
+                      data-key-name="{{ k.name|escape }}"
+                      onsubmit="return confirm('Revoke key ' + (this.dataset.keyName || '') + '? Any client using this key will immediately be rejected.');">
+                  <button type="submit" class="btn btn-outlined btn-warning-outlined" style="border-color:#f59e0b; color:#f59e0b;" title="Revoke API Key">
                     Revoke
                   </button>
                 </form>
               {% else %}
-                <form method="POST" action="/admin/keys/{{ k.id }}/activate" style="display:inline;" onsubmit="return confirm('Activate key {{ k.name }}? This key will become valid for API requests again.');">
-                  <button type="submit" class="btn btn-outlined btn-success-outlined" style="min-height:30px; padding:0.2rem 0.65rem; font-size:0.8rem; border-color:#10b981; color:#10b981;" title="Activate API Key">
+                <form method="POST" action="/admin/keys/{{ k.id }}/activate" style="display:inline;"
+                      data-key-name="{{ k.name|escape }}"
+                      onsubmit="return confirm('Activate key ' + (this.dataset.keyName || '') + '? This key will become valid for API requests again.');">
+                  <button type="submit" class="btn btn-outlined btn-success-outlined" style="border-color:#10b981; color:#10b981;" title="Activate API Key">
                     Activate
                   </button>
                 </form>
               {% endif %}
-              <form method="POST" action="/admin/keys/{{ k.id }}/delete" style="display:inline;" onsubmit="return confirm('Permanently delete key {{ k.name }}? This action cannot be undone.');">
-                <button type="submit" class="btn btn-destructive" style="min-height:30px; padding:0.2rem 0.65rem; font-size:0.8rem;" title="Delete API Key Permanently">
+              <form method="POST" action="/admin/keys/{{ k.id }}/delete" style="display:inline;"
+                    data-key-name="{{ k.name|escape }}"
+                    onsubmit="return confirm('Permanently delete key ' + (this.dataset.keyName || '') + '? This action cannot be undone.');">
+                <button type="submit" class="btn btn-destructive" title="Delete API Key Permanently">
                   Delete
                 </button>
               </form>
@@ -188,7 +189,7 @@
         </tr>
       {% else %}
         <tr>
-          <td colspan="7" style="text-align:center; padding:2rem; color:var(--md-sys-color-on-surface-variant);">
+          <td colspan="6" class="api-keys-empty-cell" style="text-align:center; padding:2rem; color:var(--md-sys-color-on-surface-variant);">
             No API keys created yet. Issue a key above to grant programmatic API access.
           </td>
         </tr>

@@ -5019,3 +5019,163 @@ body.is-swipe-selecting {
   flex-wrap: wrap;
   gap: 0.35rem;
 }
+
+/* API Keys Tables (Admin & Manager): fit cleanly without horizontal scrolling */
+.api-keys-table {
+  width: 100%;
+  table-layout: fixed;
+}
+
+.api-keys-table th,
+.api-keys-table td {
+  padding: 0.6rem 0.4rem;
+  font-size: 0.83rem;
+  vertical-align: middle;
+  overflow-wrap: break-word;
+}
+
+.api-keys-table th {
+  font-size: 0.72rem;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+
+.api-keys-table--admin .col-key-info { width: 16%; }
+.api-keys-table--admin .col-key-app { width: 14%; }
+.api-keys-table--admin .col-key-scopes { width: 20%; }
+.api-keys-table--admin .col-key-limits { width: 20%; text-align: center; }
+.api-keys-table--admin .col-key-status { width: 11%; text-align: center; }
+.api-keys-table--admin .col-key-actions { width: 19%; text-align: right; }
+
+.api-keys-table--manager .col-key-info { width: 19%; }
+.api-keys-table--manager .col-key-app { width: 16%; }
+.api-keys-table--manager .col-key-limits { width: 17%; text-align: center; }
+.api-keys-table--manager .col-key-status { width: 11%; text-align: center; }
+.api-keys-table--manager .col-key-created { width: 15%; }
+.api-keys-table--manager .col-key-actions { width: 22%; text-align: right; }
+
+.api-keys-table .col-key-status .badge {
+  font-size: 0.71rem !important;
+  padding: 0.16rem 0.38rem !important;
+}
+
+.api-key-title {
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.api-key-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.35rem;
+  margin-top: 0.22rem;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.api-key-prefix {
+  display: inline-block;
+  max-width: 100%;
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--md-sys-color-on-surface-variant);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.api-key-badge-wrap {
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  text-align: left;
+  max-width: 100%;
+  line-height: 1.25;
+  font-size: 0.74rem;
+  padding: 0.2rem 0.48rem;
+}
+
+.api-key-scopes-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.22rem;
+  max-width: 100%;
+}
+
+.api-key-scope-pill {
+  font-size: 0.69rem;
+  padding: 0.13rem 0.36rem;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.api-key-limit-form {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.28rem;
+  max-width: 100%;
+}
+
+.api-key-limit-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.2rem;
+  max-width: 100%;
+}
+
+.api-key-limit-label {
+  font-size: 0.71rem;
+  color: var(--md-sys-color-on-surface-variant);
+  width: 34px;
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.api-key-limit-input {
+  width: 58px;
+  min-width: 0;
+  height: 25px;
+  padding: 0.1rem 0.2rem;
+  box-sizing: border-box;
+  font-size: 0.77rem;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: 6px;
+  text-align: center;
+  background: var(--md-sys-color-surface-container-low);
+  color: var(--md-sys-color-on-surface);
+}
+
+.api-key-limit-unit {
+  font-size: 0.7rem;
+  color: var(--md-sys-color-on-surface-variant);
+  flex-shrink: 0;
+}
+
+.api-key-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.api-key-actions .btn {
+  min-height: 27px;
+  padding: 0.18rem 0.48rem;
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.api-key-created-cell {
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 0.79rem;
+  line-height: 1.3;
+  overflow-wrap: break-word;
+}
