@@ -765,24 +765,18 @@ function assetOffset() {
 }
 
 async function saveAssetOrder(orderedIds) {
-  if (!orderedIds || orderedIds.length === 0) return;
-  showToast('Saving asset sequence order...', 'info');
-  try {
-    const res = await withLoading('Saving asset order…', () => fetch(`/manager/instances/${instanceId}/reorder`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        type: 'asset',
-        start: assetOffset(),
-        ordered_ids: orderedIds
-      })
-    }));
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.message || 'Failed to save asset order');
-    showToast('✓ Asset sequence updated', 'success');
-  } catch (err) {
-    showToast('Error saving asset order: ' + err.message, 'error');
-  }
+  await submitWorkspaceReorder({
+    portalBase: '/manager',
+    instId: instanceId,
+    itemType: 'asset',
+    orderedIds,
+    start: assetOffset(),
+    pendingMessage: 'Saving asset sequence order...',
+    successMessage: '✓ Asset sequence updated',
+    errorPrefix: 'Error saving asset order: ',
+    fallbackError: 'Failed to save asset order',
+    loadingLabel: 'Saving asset order…',
+  });
 }
 
 // Category Reordering (Up/Down)
@@ -819,24 +813,17 @@ window.moveCategory = function (catId, direction) {
 };
 
 async function saveCategoryOrder(orderedIds, start = 0) {
-  if (!orderedIds || orderedIds.length === 0) return;
-  showToast('Saving category sequence...', 'info');
-  try {
-    const res = await fetch(`/manager/instances/${instanceId}/reorder`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        type: 'category',
-        ordered_ids: orderedIds,
-        start: start
-      })
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.message || 'Failed to save category order');
-    showToast('✓ Category sequence updated', 'success');
-  } catch (err) {
-    showToast('Error saving category order: ' + err.message, 'error');
-  }
+  await submitWorkspaceReorder({
+    portalBase: '/manager',
+    instId: instanceId,
+    itemType: 'category',
+    orderedIds,
+    start,
+    pendingMessage: 'Saving category sequence...',
+    successMessage: '✓ Category sequence updated',
+    errorPrefix: 'Error saving category order: ',
+    fallbackError: 'Failed to save category order',
+  });
 }
 
 // Subcategory Reordering (Up/Down)
@@ -872,159 +859,79 @@ window.moveSubcategory = function (subId, parentCatId, direction) {
 };
 
 async function saveSubcategoryOrder(orderedIds) {
-  if (!orderedIds || orderedIds.length === 0) return;
-  showToast('Saving subcategory sequence...', 'info');
-  try {
-    const res = await fetch(`/manager/instances/${instanceId}/reorder`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        type: 'subcategory',
-        ordered_ids: orderedIds
-      })
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.message || 'Failed to save subcategory order');
-    showToast('✓ Subcategory sequence updated', 'success');
-  } catch (err) {
-    showToast('Error saving subcategory order: ' + err.message, 'error');
-  }
+  await submitWorkspaceReorder({
+    portalBase: '/manager',
+    instId: instanceId,
+    itemType: 'subcategory',
+    orderedIds,
+    pendingMessage: 'Saving subcategory sequence...',
+    successMessage: '✓ Subcategory sequence updated',
+    errorPrefix: 'Error saving subcategory order: ',
+    fallbackError: 'Failed to save subcategory order',
+  });
 }
 
 // 1. Drag & Drop for Asset Table Rows
 function initAssetDragDrop() {
   const tbody = document.getElementById('managerAssetTbody');
-  if (!tbody) return;
-  let draggedRow = null;
-
-  tbody.querySelectorAll('.manager-asset-row').forEach(row => {
-    row.addEventListener('dragstart', function (e) {
-      draggedRow = this;
-      this.style.opacity = '0.4';
-      this.style.background = 'var(--md-sys-color-surface-container-high, #334155)';
-      e.dataTransfer.effectAllowed = 'move';
-      e.dataTransfer.setData('text/plain', this.dataset.assetId || '');
-    });
-
-    row.addEventListener('dragover', function (e) {
-      e.preventDefault();
-      e.dataTransfer.dropEffect = 'move';
-      if (!draggedRow || draggedRow === this) return;
-
-      const bounding = this.getBoundingClientRect();
-      const offset = bounding.y + (bounding.height / 2);
-      if (e.clientY - offset > 0) {
-        this.after(draggedRow);
-      } else {
-        this.before(draggedRow);
-      }
-    });
-
-    row.addEventListener('dragend', function () {
-      this.style.opacity = '1';
-      this.style.background = '';
-      draggedRow = null;
-
-      const rows = tbody.querySelectorAll('.manager-asset-row');
+  initDragReorderGroup({
+    container: tbody,
+    cardSelector: '.manager-asset-row',
+    makeDraggable: true,
+    onDragStart: row => {
+      row.style.background = 'var(--md-sys-color-surface-container-high, #334155)';
+    },
+    onDragEnd: row => {
+      row.style.background = '';
+    },
+    onReordered: rows => {
       const orderedIds = [];
       rows.forEach((r, idx) => {
         const inp = r.querySelector('.asset-seq-input');
         if (inp) inp.value = assetOffset() + idx + 1;
         if (r.dataset.assetId) orderedIds.push(r.dataset.assetId);
       });
-
       saveAssetOrder(orderedIds);
-    });
+    },
   });
 }
 
 // 2. Drag & Drop for Category Folders
 function initCategoryDragDrop() {
   const container = document.getElementById('managerCategoriesContainer');
-  if (!container) return;
-  let draggedCat = null;
-
-  container.querySelectorAll('.manager-cat-card').forEach(card => {
-    card.addEventListener('dragstart', function (e) {
-      draggedCat = this;
-      this.style.opacity = '0.4';
-      e.dataTransfer.effectAllowed = 'move';
-      e.dataTransfer.setData('text/plain', this.dataset.catId || '');
-    });
-
-    card.addEventListener('dragover', function (e) {
-      e.preventDefault();
-      e.dataTransfer.dropEffect = 'move';
-      if (!draggedCat || draggedCat === this) return;
-
-      const bounding = this.getBoundingClientRect();
-      const offset = bounding.y + (bounding.height / 2);
-      if (e.clientY - offset > 0) {
-        this.after(draggedCat);
-      } else {
-        this.before(draggedCat);
-      }
-    });
-
-    card.addEventListener('dragend', function () {
-      this.style.opacity = '1';
-      draggedCat = null;
-
+  initDragReorderGroup({
+    container,
+    cardSelector: '.manager-cat-card',
+    ignoreOriginSelector: '.subcategories-grid, .manager-sub-card',
+    onReordered: cards => {
       const folderOffset = parseInt(container.dataset.folderOffset || '0', 10) || 0;
-      const cards = container.querySelectorAll('.manager-cat-card');
       const orderedIds = [];
       cards.forEach((c, idx) => {
         const badge = c.querySelector('.cat-seq-badge');
         if (badge) badge.textContent = `#${folderOffset + idx + 1}`;
         if (c.dataset.catId) orderedIds.push(c.dataset.catId);
       });
-
       saveCategoryOrder(orderedIds, folderOffset);
-    });
+    },
   });
 }
 
 // 3. Drag & Drop for Subcategories within Grid
 function initSubcategoryDragDrop() {
   document.querySelectorAll('.subcategories-grid').forEach(grid => {
-    let draggedSub = null;
-
-    grid.querySelectorAll('.manager-sub-card').forEach(card => {
-      card.addEventListener('dragstart', function (e) {
-        draggedSub = this;
-        this.style.opacity = '0.4';
-        e.dataTransfer.effectAllowed = 'move';
-        e.dataTransfer.setData('text/plain', this.dataset.subId || '');
-      });
-
-      card.addEventListener('dragover', function (e) {
-        e.preventDefault();
-        e.dataTransfer.dropEffect = 'move';
-        if (!draggedSub || draggedSub === this) return;
-
-        const bounding = this.getBoundingClientRect();
-        const offset = bounding.y + (bounding.height / 2);
-        if (e.clientY - offset > 0) {
-          this.after(draggedSub);
-        } else {
-          this.before(draggedSub);
-        }
-      });
-
-      card.addEventListener('dragend', function () {
-        this.style.opacity = '1';
-        draggedSub = null;
-
-        const cards = grid.querySelectorAll('.manager-sub-card');
+    initDragReorderGroup({
+      container: grid,
+      cardSelector: '.manager-sub-card',
+      stopNestedPropagation: true,
+      onReordered: cards => {
         const orderedIds = [];
         cards.forEach((c, idx) => {
           const badge = c.querySelector('.sub-seq-badge');
           if (badge) badge.textContent = `#${idx + 1}`;
           if (c.dataset.subId) orderedIds.push(c.dataset.subId);
         });
-
         saveSubcategoryOrder(orderedIds);
-      });
+      },
     });
   });
 }

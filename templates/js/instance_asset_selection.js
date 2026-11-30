@@ -320,3 +320,123 @@ async function detachSelectedAssets() {
     }
   }, true);
 })();
+
+window.extractWorkspaceErrorMessage = function (data, fallbackMessage) {
+  if (!data || typeof data !== 'object') return fallbackMessage;
+  if (data.message) return String(data.message);
+  if (data.detail) return String(data.detail);
+  if (typeof data.error === 'string') return data.error;
+  if (data.error && typeof data.error === 'object' && data.error.message) return String(data.error.message);
+  return fallbackMessage;
+};
+
+window.submitWorkspaceReorder = async function ({
+  portalBase,
+  instId,
+  itemType,
+  orderedIds,
+  start = undefined,
+  pendingMessage = 'Saving sequence order...',
+  successMessage = '✓ Sequence order updated',
+  errorPrefix = 'Error saving order: ',
+  fallbackError = 'Failed to save order',
+  loadingLabel = '',
+}) {
+  if (!orderedIds || orderedIds.length === 0) return;
+  _notifyWorkspace(pendingMessage, 'info');
+  const payload = { type: itemType, ordered_ids: orderedIds };
+  if (typeof start === 'number') payload.start = start;
+  const doFetch = () => fetch(`${portalBase}/instances/${instId}/reorder`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  try {
+    const res = (loadingLabel && typeof withLoading === 'function')
+      ? await withLoading(loadingLabel, doFetch)
+      : await doFetch();
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(window.extractWorkspaceErrorMessage(data, fallbackError));
+    }
+    _notifyWorkspace(successMessage, 'success');
+  } catch (err) {
+    _notifyWorkspace(errorPrefix + err.message, 'error');
+  }
+};
+
+window.initDragReorderGroup = function ({
+  container,
+  cardSelector,
+  makeDraggable = false,
+  stopNestedPropagation = false,
+  ignoreOriginSelector = '',
+  onDragStart = null,
+  onDragEnd = null,
+  onReordered = null,
+}) {
+  if (!container) return;
+  let draggedItem = null;
+
+  container.querySelectorAll(cardSelector).forEach(card => {
+    if (card.dataset.dragBound === '1') return;
+    card.dataset.dragBound = '1';
+
+    if (makeDraggable) {
+      card.setAttribute('draggable', 'true');
+    } else {
+      card.dataset.draggableCard = '1';
+      card.draggable = false;
+    }
+
+    card.addEventListener('dragstart', function (e) {
+      if (ignoreOriginSelector && e.target && e.target.closest && e.target.closest(ignoreOriginSelector)) {
+        return;
+      }
+      if (stopNestedPropagation) {
+        e.stopPropagation();
+      }
+      draggedItem = this;
+      this.style.opacity = '0.4';
+      if (onDragStart) onDragStart(this);
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = 'move';
+        const id = this.dataset.subId || this.dataset.catId || this.dataset.assetId || '';
+        e.dataTransfer.setData('text/plain', id);
+      }
+    });
+
+    card.addEventListener('dragover', function (e) {
+      if (!draggedItem) return;
+      if (stopNestedPropagation) {
+        e.stopPropagation();
+      }
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+      if (draggedItem === this) return;
+
+      const bounding = this.getBoundingClientRect();
+      const offset = bounding.y + (bounding.height / 2);
+      if (e.clientY - offset > 0) {
+        this.after(draggedItem);
+      } else {
+        this.before(draggedItem);
+      }
+    });
+
+    card.addEventListener('dragend', function (e) {
+      const wasDraggingThis = draggedItem === this;
+      if (stopNestedPropagation && wasDraggingThis) {
+        e.stopPropagation();
+      }
+      if (!wasDraggingThis) return;
+      this.style.opacity = '1';
+      if (onDragEnd) onDragEnd(this);
+      draggedItem = null;
+      if (onReordered) {
+        onReordered(Array.from(container.querySelectorAll(cardSelector)));
+      }
+    });
+  });
+};

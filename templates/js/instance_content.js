@@ -522,52 +522,25 @@ function showToast(msg, type = 'info') {
 // Drag & Drop for Referenced Assets Table
 function initAssetTableDragDrop() {
   const tbody = document.getElementById('reorderableTbody');
-  if (!tbody) return;
-
-  let draggedRow = null;
-
-  tbody.querySelectorAll('.asset-drag-row').forEach(row => {
-    row.setAttribute('draggable', 'true');
-
-    row.addEventListener('dragstart', function (e) {
-      draggedRow = this;
-      this.style.opacity = '0.4';
-      this.style.background = 'var(--md-sys-color-surface-container-high, #334155)';
-      e.dataTransfer.effectAllowed = 'move';
-      e.dataTransfer.setData('text/plain', this.dataset.assetId || '');
-    });
-
-    row.addEventListener('dragover', function (e) {
-      e.preventDefault();
-      e.dataTransfer.dropEffect = 'move';
-      if (!draggedRow || draggedRow === this) return;
-
-      const bounding = this.getBoundingClientRect();
-      const offset = bounding.y + (bounding.height / 2);
-      if (e.clientY - offset > 0) {
-        this.after(draggedRow);
-      } else {
-        this.before(draggedRow);
-      }
-    });
-
-    row.addEventListener('dragend', function () {
-      this.style.opacity = '1';
-      this.style.background = '';
-      draggedRow = null;
-
-      // Update sequence inputs to natural 1, 2, 3...
-      const rows = tbody.querySelectorAll('.asset-drag-row');
+  initDragReorderGroup({
+    container: tbody,
+    cardSelector: '.asset-drag-row',
+    makeDraggable: true,
+    onDragStart: row => {
+      row.style.background = 'var(--md-sys-color-surface-container-high, #334155)';
+    },
+    onDragEnd: row => {
+      row.style.background = '';
+    },
+    onReordered: rows => {
       const orderedIds = [];
       rows.forEach((r, idx) => {
         const inp = r.querySelector('.asset-seq-input');
         if (inp) inp.value = assetOffset() + idx + 1;
         if (r.dataset.assetId) orderedIds.push(r.dataset.assetId);
       });
-
-      // Persist new order to server
       saveAssetOrder(orderedIds);
-    });
+    },
   });
 }
 
@@ -578,24 +551,18 @@ function assetOffset() {
 }
 
 async function saveAssetOrder(orderedIds) {
-  if (!orderedIds || orderedIds.length === 0) return;
-  showToast('Saving sequence order...', 'info');
-  try {
-    const res = await withLoading('Saving asset order…', () => fetch(`/admin/instances/${instanceId}/reorder`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        type: 'asset',
-        start: assetOffset(),
-        ordered_ids: orderedIds
-      })
-    }));
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.message || 'Failed to save reorder');
-    showToast('✓ Sequence order updated (1, 2, 3...)', 'success');
-  } catch (err) {
-    showToast('Error saving order: ' + err.message, 'error');
-  }
+  await submitWorkspaceReorder({
+    portalBase: '/admin',
+    instId: instanceId,
+    itemType: 'asset',
+    orderedIds,
+    start: assetOffset(),
+    pendingMessage: 'Saving sequence order...',
+    successMessage: '✓ Sequence order updated (1, 2, 3...)',
+    errorPrefix: 'Error saving order: ',
+    fallbackError: 'Failed to save reorder',
+    loadingLabel: 'Saving asset order…',
+  });
 }
 
 // Handle typing sequence number directly into Seq input
@@ -631,133 +598,58 @@ window.handleAssetSeqChange = function (assetId, newPosition) {
 // Drag & Drop for Category Folders
 function initFolderDragDrop() {
   const container = document.getElementById('folderCardsContainer');
-  if (!container) return;
-
-  let draggedCard = null;
-
-  container.querySelectorAll('.folder-card').forEach(card => {
-    card.dataset.draggableCard = '1';
-    card.draggable = false;
-
-    card.addEventListener('dragstart', function (e) {
-      draggedCard = this;
-      this.style.opacity = '0.4';
-      e.dataTransfer.effectAllowed = 'move';
-      e.dataTransfer.setData('text/plain', this.dataset.catId || '');
-    });
-
-    card.addEventListener('dragover', function (e) {
-      e.preventDefault();
-      e.dataTransfer.dropEffect = 'move';
-      if (!draggedCard || draggedCard === this) return;
-
-      const bounding = this.getBoundingClientRect();
-      const offset = bounding.y + (bounding.height / 2);
-      if (e.clientY - offset > 0) {
-        this.after(draggedCard);
-      } else {
-        this.before(draggedCard);
-      }
-    });
-
-    card.addEventListener('dragend', async function () {
-      this.style.opacity = '1';
-      draggedCard = null;
-
-      // Update folder sequence badges respecting current folder page offset
+  initDragReorderGroup({
+    container,
+    cardSelector: '.folder-card',
+    ignoreOriginSelector: '.admin-sub-grid, .admin-sub-card',
+    onReordered: cards => {
       const folderOffset = parseInt(container.dataset.folderOffset || '0', 10) || 0;
-      const cards = container.querySelectorAll('.folder-card');
       const orderedIds = [];
       cards.forEach((c, idx) => {
         const badge = c.querySelector('.folder-seq-badge');
         if (badge) badge.textContent = `#${folderOffset + idx + 1}`;
         if (c.dataset.catId) orderedIds.push(c.dataset.catId);
       });
-
-      if (orderedIds.length > 0) {
-        showToast('Saving folder order...', 'info');
-        try {
-          const res = await fetch(`/admin/instances/${instanceId}/reorder`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              type: 'category',
-              ordered_ids: orderedIds,
-              start: folderOffset
-            })
-          });
-          const data = await res.json();
-          if (!res.ok) throw new Error(data.message || 'Failed to save folder order');
-          showToast('✓ Folder order updated', 'success');
-        } catch (err) {
-          showToast('Error saving folder order: ' + err.message, 'error');
-        }
-      }
-    });
+      submitWorkspaceReorder({
+        portalBase: '/admin',
+        instId: instanceId,
+        itemType: 'category',
+        orderedIds,
+        start: folderOffset,
+        pendingMessage: 'Saving folder order...',
+        successMessage: '✓ Folder order updated',
+        errorPrefix: 'Error saving folder order: ',
+        fallbackError: 'Failed to save folder order',
+      });
+    },
   });
 }
 
 // Drag & Drop for Subcategory Folders within Category
 function initSubcategoryDragDrop() {
   document.querySelectorAll('.admin-sub-grid').forEach(grid => {
-    let draggedSub = null;
-
-    grid.querySelectorAll('.admin-sub-card').forEach(card => {
-      card.dataset.draggableCard = '1';
-      card.draggable = false;
-
-      card.addEventListener('dragstart', function (e) {
-        draggedSub = this;
-        this.style.opacity = '0.4';
-        e.dataTransfer.effectAllowed = 'move';
-        e.dataTransfer.setData('text/plain', this.dataset.subId || '');
-      });
-
-      card.addEventListener('dragover', function (e) {
-        e.preventDefault();
-        e.dataTransfer.dropEffect = 'move';
-        if (!draggedSub || draggedSub === this) return;
-
-        const bounding = this.getBoundingClientRect();
-        const offset = bounding.y + (bounding.height / 2);
-        if (e.clientY - offset > 0) {
-          this.after(draggedSub);
-        } else {
-          this.before(draggedSub);
-        }
-      });
-
-      card.addEventListener('dragend', async function () {
-        this.style.opacity = '1';
-        draggedSub = null;
-
-        const cards = grid.querySelectorAll('.admin-sub-card');
+    initDragReorderGroup({
+      container: grid,
+      cardSelector: '.admin-sub-card',
+      stopNestedPropagation: true,
+      onReordered: cards => {
         const orderedIds = [];
         cards.forEach((c, idx) => {
           const badge = c.querySelector('.admin-sub-seq-badge');
           if (badge) badge.textContent = `#${idx + 1}`;
           if (c.dataset.subId) orderedIds.push(c.dataset.subId);
         });
-
-        if (orderedIds.length > 0) {
-          showToast('Saving sub-folder order...', 'info');
-          try {
-            const res = await fetch(`/admin/instances/${instanceId}/reorder`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                type: 'subcategory',
-                ordered_ids: orderedIds
-              })
-            });
-            const data = await res.json();
-            if (!res.ok) throw new Error(data.message || 'Failed to save sub-folder order');
-            showToast('✓ Sub-folder order updated', 'success');
-          } catch (err) {
-            showToast('Error saving sub-folder order: ' + err.message, 'error');
-          }
-        }
-      });
+        submitWorkspaceReorder({
+          portalBase: '/admin',
+          instId: instanceId,
+          itemType: 'subcategory',
+          orderedIds,
+          pendingMessage: 'Saving sub-folder order...',
+          successMessage: '✓ Sub-folder order updated',
+          errorPrefix: 'Error saving sub-folder order: ',
+          fallbackError: 'Failed to save sub-folder order',
+        });
+      },
     });
   });
 }

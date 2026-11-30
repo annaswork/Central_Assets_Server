@@ -828,11 +828,6 @@ async def manager_instance_reorder(
     user_id = session["user_id"]
     await verify_manager_instance_access(db, user_id, instance_id)
 
-    try:
-        await verify_manager_central_data_access(db, user_id)
-    except ForbiddenError as err:
-        return JSONResponse(status_code=403, content={"success": False, "error": err.message, "detail": err.message})
-
     body = await request.json()
     item_type = body.get("type", "asset")
     ordered_ids = body.get("ordered_ids", [])
