@@ -6,6 +6,7 @@ from typing import Any
 import anyio
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
+from config.constants import DEFAULT_PAGE_SIZE, MAX_APP_PAGE_SIZE
 from config.paths import APP_DATA_DIR, app_icon_url
 from controller.base_controller import format_page_response, serialize_mongo_doc
 from database.collections import (
@@ -17,9 +18,27 @@ from database.collections import (
 )
 from database.models.app_instance import AppInstanceCreate, AppInstanceUpdate
 from utils.datetimes import utc_now
-from utils.errors import ConflictError, NotFoundError
+from utils.errors import ConflictError, NotFoundError, ValidationError
 from utils.ids import to_object_id
 from utils.image_utils import generate_thumbnail
+
+
+def resolve_app_page_size(value: Any, default: int = DEFAULT_PAGE_SIZE) -> int:
+    """Normalize an app instance's configured page size into [1, MAX_APP_PAGE_SIZE]."""
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(1, min(parsed, MAX_APP_PAGE_SIZE))
+
+
+async def get_instance_page_size(db: AsyncIOMotorDatabase, instance_id: str) -> int:
+    """Return the configured default page size for an app instance, falling back to DEFAULT_PAGE_SIZE."""
+    oid = to_object_id(instance_id)
+    doc = await db[APP_INSTANCES].find_one({"_id": oid}, {"page_size": 1})
+    return resolve_app_page_size(doc.get("page_size") if doc else None)
 
 
 async def list_app_instances(
@@ -51,7 +70,10 @@ async def list_app_instances(
     total = await db[APP_INSTANCES].count_documents(query)
     cursor = db[APP_INSTANCES].find(query).skip(skip).limit(page_size).sort("name", 1)
     items = await cursor.to_list(length=page_size)
-    return format_page_response(items, total, page, page_size)
+    res = format_page_response(items, total, page, page_size)
+    for item in res.get("items", []):
+        item["page_size"] = resolve_app_page_size(item.get("page_size"))
+    return res
 
 
 async def get_app_instance(db: AsyncIOMotorDatabase, instance_id: str) -> dict[str, Any]:
@@ -60,7 +82,9 @@ async def get_app_instance(db: AsyncIOMotorDatabase, instance_id: str) -> dict[s
     doc = await db[APP_INSTANCES].find_one({"_id": oid})
     if not doc:
         raise NotFoundError("App instance not found")
-    return serialize_mongo_doc(doc)  # type: ignore
+    serialized = serialize_mongo_doc(doc)  # type: ignore
+    serialized["page_size"] = resolve_app_page_size(serialized.get("page_size"))
+    return serialized
 
 
 async def create_app_instance(db: AsyncIOMotorDatabase, data: AppInstanceCreate) -> dict[str, Any]:
@@ -85,6 +109,7 @@ async def create_app_instance(db: AsyncIOMotorDatabase, data: AppInstanceCreate)
         "name": name_clean,
         "app_icon": data.app_icon,
         "owner_id": to_object_id(data.owner_id) if data.owner_id else None,
+        "page_size": resolve_app_page_size(data.page_size),
         "created_at": now,
         "updated_at": now,
     }
@@ -134,6 +159,9 @@ async def update_app_instance(
     if data.app_icon is not None:
         update_fields["app_icon"] = data.app_icon
 
+    if data.page_size is not None:
+        update_fields["page_size"] = resolve_app_page_size(data.page_size)
+
     update_op: dict[str, Any] = {}
     if update_fields or unset_fields:
         update_fields["updated_at"] = utc_now()
@@ -144,7 +172,24 @@ async def update_app_instance(
         await db[APP_INSTANCES].update_one({"_id": oid}, update_op)
 
     updated = await db[APP_INSTANCES].find_one({"_id": oid})
-    return serialize_mongo_doc(updated)  # type: ignore
+    serialized = serialize_mongo_doc(updated)  # type: ignore
+    serialized["page_size"] = resolve_app_page_size(serialized.get("page_size"))
+    return serialized
+
+
+async def update_instance_page_size(
+    db: AsyncIOMotorDatabase, instance_id: str, raw_page_size: Any
+) -> dict[str, Any]:
+    """Validate and persist a per-app default page size (1..MAX_APP_PAGE_SIZE)."""
+    if raw_page_size is None or isinstance(raw_page_size, bool):
+        raise ValidationError(f"page_size must be an integer between 1 and {MAX_APP_PAGE_SIZE}")
+    try:
+        parsed = int(str(raw_page_size).strip())
+    except (TypeError, ValueError) as err:
+        raise ValidationError(f"page_size must be an integer between 1 and {MAX_APP_PAGE_SIZE}") from err
+    if parsed < 1 or parsed > MAX_APP_PAGE_SIZE:
+        raise ValidationError(f"page_size must be between 1 and {MAX_APP_PAGE_SIZE}")
+    return await update_app_instance(db, instance_id=instance_id, data=AppInstanceUpdate(page_size=parsed))
 
 
 async def delete_app_instance(db: AsyncIOMotorDatabase, instance_id: str) -> dict[str, Any]:

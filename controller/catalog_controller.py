@@ -8,11 +8,15 @@ Implements the canonical resolution merge:
 Filters out unresolvable items whose central source is deleted.
 """
 
+from datetime import datetime, timezone
 from typing import Any
 
 from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
+from pymongo.errors import OperationFailure
 
+from config.constants import MAX_APP_PAGE_SIZE
+from controller.app_instance_controller import get_instance_page_size
 from database.collections import (
     ASSETS,
     CATEGORIES,
@@ -24,6 +28,7 @@ from database.collections import (
     SUPER_CATEGORIES,
 )
 from utils.ids import to_object_id
+from utils.responses import page_response
 
 
 _NO_CAT = object()
@@ -112,29 +117,19 @@ def _top_folder_pipeline(match_filter: dict[str, Any], central_coll: str, extra:
     ]
 
 
-async def get_resolved_super_categories(
-    db: AsyncIOMotorDatabase,
-    app_instance_id: str,
-    only_enabled: bool = False,
-) -> list[dict[str, Any]]:
-    """Retrieve resolved super categories (the optional level above categories) for an app instance."""
+def _super_categories_pipeline(app_instance_id: str, only_enabled: bool = False) -> list[dict[str, Any]]:
     match_filter: dict[str, Any] = {"app_instance_id": to_object_id(app_instance_id), "deleted_at": None}
     if only_enabled:
         match_filter["is_enabled"] = True
-    cursor = db[INSTANCE_SUPER_CATEGORIES].aggregate(_top_folder_pipeline(match_filter, SUPER_CATEGORIES, {}))
-    return await cursor.to_list(length=None)
+    return _top_folder_pipeline(match_filter, SUPER_CATEGORIES, {})
 
 
-async def get_resolved_categories(
+async def _categories_pipeline(
     db: AsyncIOMotorDatabase,
     app_instance_id: str,
     only_enabled: bool = False,
     super_category_id: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Retrieve resolved categories for an app instance with overrides merged.
-
-    `superCategoryId` is the instance super category _id (or None when ungrouped).
-    """
     inst_oid = to_object_id(app_instance_id)
 
     match_filter: dict[str, Any] = {"app_instance_id": inst_oid, "deleted_at": None}
@@ -147,24 +142,19 @@ async def get_resolved_categories(
         )
         match_filter["super_category_id"] = sup["_id"] if sup else sc_oid
 
-    pipeline = _top_folder_pipeline(
+    return _top_folder_pipeline(
         match_filter,
         CATEGORIES,
         {"superCategoryId": {"$cond": [{"$ifNull": ["$super_category_id", False]}, {"$toString": "$super_category_id"}, None]}},
     )
-    cursor = db[INSTANCE_CATEGORIES].aggregate(pipeline)
-    return await cursor.to_list(length=None)
 
 
-async def get_resolved_subcategories(
+async def _subcategories_pipeline(
     db: AsyncIOMotorDatabase,
-    app_instance_id: str,
+    inst_oid: ObjectId,
     category_id: str | None = None,
     only_enabled: bool = False,
 ) -> list[dict[str, Any]]:
-    """Retrieve resolved subcategories for an app instance."""
-    inst_oid = to_object_id(app_instance_id)
-
     match_filter: dict[str, Any] = {"app_instance_id": inst_oid, "deleted_at": None}
     if category_id:
         c_oid = to_object_id(category_id)
@@ -181,7 +171,7 @@ async def get_resolved_subcategories(
     if only_enabled:
         match_filter["is_enabled"] = True
 
-    pipeline = [
+    return [
         {"$match": match_filter},
         {
             "$lookup": {
@@ -253,16 +243,156 @@ async def get_resolved_subcategories(
         {"$sort": {"sequence": 1, "name": 1}},
     ]
 
-    docs = await db[INSTANCE_SUBCATEGORIES].aggregate(pipeline).to_list(length=None)
+
+async def _attach_subcategory_parents(
+    db: AsyncIOMotorDatabase, inst_oid: ObjectId, docs: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    if not docs:
+        return docs
     # Parent instance category in Python: a per-row $lookup here was unindexable (folders x categories)
     cats = _folder_index(
-        await db[INSTANCE_CATEGORIES].find({"app_instance_id": inst_oid, "deleted_at": None}, {"source_id": 1}).to_list(length=None)
+        await db[INSTANCE_CATEGORIES].find(
+            {"app_instance_id": inst_oid, "deleted_at": None}, {"source_id": 1}
+        ).to_list(length=None)
     )
     for d in docs:
         cat = _pick_parent(cats, d.pop("_cat", None), d.pop("_central_cat", None))
         if cat:
             d["categoryId"] = str(cat["_id"])
     return docs
+
+
+async def _resolve_pagination_args(
+    db: AsyncIOMotorDatabase,
+    app_instance_id: str,
+    page: int | None,
+    page_size: int | None,
+) -> tuple[int, int]:
+    safe_page = max(1, int(page)) if page is not None else 1
+    if page_size is None:
+        resolved_ps = await get_instance_page_size(db, app_instance_id)
+    else:
+        resolved_ps = max(1, min(int(page_size), MAX_APP_PAGE_SIZE))
+    return safe_page, resolved_ps
+
+
+async def _run_paginated_pipeline(
+    db: AsyncIOMotorDatabase,
+    coll: str,
+    pipeline: list[dict[str, Any]],
+    page: int,
+    page_size: int,
+) -> tuple[list[dict[str, Any]], int]:
+    skip = (page - 1) * page_size
+    faceted = [
+        *pipeline,
+        {
+            "$facet": {
+                "meta": [{"$count": "total"}],
+                "items": [{"$skip": skip}, {"$limit": page_size}],
+            }
+        },
+    ]
+    res = await db[coll].aggregate(faceted).to_list(length=1)
+    if not res:
+        return [], 0
+    meta = res[0].get("meta") or []
+    total = int(meta[0]["total"]) if meta else 0
+    items = res[0].get("items") or []
+    return items, total
+
+
+async def get_resolved_super_categories(
+    db: AsyncIOMotorDatabase,
+    app_instance_id: str,
+    only_enabled: bool = False,
+) -> list[dict[str, Any]]:
+    """Retrieve resolved super categories (the optional level above categories) for an app instance."""
+    pipeline = _super_categories_pipeline(app_instance_id, only_enabled=only_enabled)
+    cursor = db[INSTANCE_SUPER_CATEGORIES].aggregate(pipeline)
+    return await cursor.to_list(length=None)
+
+
+async def get_resolved_super_categories_page(
+    db: AsyncIOMotorDatabase,
+    app_instance_id: str,
+    only_enabled: bool = False,
+    page: int | None = None,
+    page_size: int | None = None,
+) -> dict[str, Any]:
+    """Retrieve one paginated page of resolved super categories for an app instance."""
+    safe_page, safe_ps = await _resolve_pagination_args(db, app_instance_id, page, page_size)
+    pipeline = _super_categories_pipeline(app_instance_id, only_enabled=only_enabled)
+    items, total = await _run_paginated_pipeline(db, INSTANCE_SUPER_CATEGORIES, pipeline, safe_page, safe_ps)
+    return page_response(items, total, safe_page, safe_ps)
+
+
+async def get_resolved_categories(
+    db: AsyncIOMotorDatabase,
+    app_instance_id: str,
+    only_enabled: bool = False,
+    super_category_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Retrieve resolved categories for an app instance with overrides merged.
+
+    `superCategoryId` is the instance super category _id (or None when ungrouped).
+    """
+    pipeline = await _categories_pipeline(
+        db, app_instance_id, only_enabled=only_enabled, super_category_id=super_category_id
+    )
+    cursor = db[INSTANCE_CATEGORIES].aggregate(pipeline)
+    return await cursor.to_list(length=None)
+
+
+async def get_resolved_categories_page(
+    db: AsyncIOMotorDatabase,
+    app_instance_id: str,
+    only_enabled: bool = False,
+    super_category_id: str | None = None,
+    page: int | None = None,
+    page_size: int | None = None,
+) -> dict[str, Any]:
+    """Retrieve one paginated page of resolved categories for an app instance."""
+    safe_page, safe_ps = await _resolve_pagination_args(db, app_instance_id, page, page_size)
+    pipeline = await _categories_pipeline(
+        db, app_instance_id, only_enabled=only_enabled, super_category_id=super_category_id
+    )
+    items, total = await _run_paginated_pipeline(db, INSTANCE_CATEGORIES, pipeline, safe_page, safe_ps)
+    return page_response(items, total, safe_page, safe_ps)
+
+
+async def get_resolved_subcategories(
+    db: AsyncIOMotorDatabase,
+    app_instance_id: str,
+    category_id: str | None = None,
+    only_enabled: bool = False,
+) -> list[dict[str, Any]]:
+    """Retrieve resolved subcategories for an app instance."""
+    inst_oid = to_object_id(app_instance_id)
+    pipeline = await _subcategories_pipeline(
+        db, inst_oid, category_id=category_id, only_enabled=only_enabled
+    )
+    docs = await db[INSTANCE_SUBCATEGORIES].aggregate(pipeline).to_list(length=None)
+    return await _attach_subcategory_parents(db, inst_oid, docs)
+
+
+async def get_resolved_subcategories_page(
+    db: AsyncIOMotorDatabase,
+    app_instance_id: str,
+    category_id: str | None = None,
+    only_enabled: bool = False,
+    page: int | None = None,
+    page_size: int | None = None,
+) -> dict[str, Any]:
+    """Retrieve one paginated page of resolved subcategories for an app instance."""
+    safe_page, safe_ps = await _resolve_pagination_args(db, app_instance_id, page, page_size)
+    inst_oid = to_object_id(app_instance_id)
+    pipeline = await _subcategories_pipeline(
+        db, inst_oid, category_id=category_id, only_enabled=only_enabled
+    )
+    items, total = await _run_paginated_pipeline(db, INSTANCE_SUBCATEGORIES, pipeline, safe_page, safe_ps)
+    items = await _attach_subcategory_parents(db, inst_oid, items)
+    return page_response(items, total, safe_page, safe_ps)
 
 
 def _pick_parent(
@@ -581,7 +711,10 @@ def _bson_order(value: Any) -> tuple[int, Any]:
         return (2, value)
     if isinstance(value, ObjectId):
         return (3, value.binary)
-    return (5, value)
+    if isinstance(value, datetime):
+        dt = value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+        return (5, dt)
+    return (6, value)
 
 
 async def get_asset_index(
@@ -591,6 +724,10 @@ async def get_asset_index(
     sub_category_id: str | None = None,
     sort: str | None = None,
     order: str | None = None,
+    *,
+    only_enabled: bool = False,
+    tag: str | None = None,
+    attach_parents: bool = True,
 ) -> list[dict[str, Any]]:
     """Light pass over an instance's live assets: id + resolved categoryId/subCategoryId, in display order.
 
@@ -600,7 +737,7 @@ async def get_asset_index(
     """
     inst_oid = to_object_id(app_instance_id)
     rows = await db[INSTANCE_ASSETS].find(
-        await _asset_match_filter(db, inst_oid, category_id, sub_category_id),
+        await _asset_match_filter(db, inst_oid, category_id, sub_category_id, only_enabled, tag),
         {"source_id": 1, "category_id": 1, "sub_category_id": 1, "sequence": 1, "views": 1, "downloads": 1,
          "created_at": 1, "overrides.name": 1},
     ).to_list(length=None)
@@ -645,8 +782,86 @@ async def get_asset_index(
     for d in out:
         for field in ("sequence", "views", "downloads", "created_at", "name"):
             del d[field]
-    await _attach_instance_parents(db, inst_oid, out)
+    if attach_parents:
+        await _attach_instance_parents(db, inst_oid, out)
     return out
+
+
+async def get_resolved_assets_page(
+    db: AsyncIOMotorDatabase,
+    app_instance_id: str,
+    category_id: str | None = None,
+    sub_category_id: str | None = None,
+    only_enabled: bool = False,
+    sort: str | None = None,
+    order: str | None = None,
+    tag: str | None = None,
+    page: int | None = None,
+    page_size: int | None = None,
+) -> dict[str, Any]:
+    """Retrieve one paginated page of resolved assets without running $lookups across all items."""
+    safe_page, safe_ps = await _resolve_pagination_args(db, app_instance_id, page, page_size)
+    skip = (safe_page - 1) * safe_ps
+    inst_oid = to_object_id(app_instance_id)
+    s_clean = (sort or "").strip().lower()
+    o_clean = (order or "").strip().lower()
+
+    if s_clean in ("", "sequence", "order", "custom"):
+        dir_val = -1 if o_clean == "desc" else 1
+        match_filter = await _asset_match_filter(
+            db, inst_oid, category_id, sub_category_id, only_enabled, tag
+        )
+        dead_ids = await dead_asset_row_ids(db, inst_oid)
+        if dead_ids:
+            match_filter["_id"] = {"$nin": dead_ids}
+        total = await db[INSTANCE_ASSETS].count_documents(match_filter)
+        if total == 0 or skip >= total:
+            return page_response([], total, safe_page, safe_ps)
+
+        def _find_page(hint: str | None = None) -> Any:
+            cursor = (
+                db[INSTANCE_ASSETS]
+                .find(match_filter, {"_id": 1})
+                .sort([("sequence", dir_val), ("_id", dir_val)])
+                .skip(skip)
+                .limit(safe_ps)
+            )
+            return (cursor.hint(hint) if hint else cursor).to_list(length=safe_ps)
+
+        if dir_val == 1 and not category_id and not sub_category_id and not only_enabled and not (tag and tag.strip()):
+            try:
+                rows = await _find_page("idx_instance_asset_live_sequence")
+            except OperationFailure:
+                rows = await _find_page()
+        else:
+            rows = await _find_page()
+        page_ids = [str(r["_id"]) for r in rows]
+    else:
+        indexed = await get_asset_index(
+            db,
+            app_instance_id=app_instance_id,
+            category_id=category_id,
+            sub_category_id=sub_category_id,
+            sort=sort,
+            order=order,
+            only_enabled=only_enabled,
+            tag=tag,
+            attach_parents=False,
+        )
+        total = len(indexed)
+        if total == 0 or skip >= total:
+            return page_response([], total, safe_page, safe_ps)
+        page_ids = [d["id"] for d in indexed[skip : skip + safe_ps]]
+
+    if not page_ids:
+        return page_response([], total, safe_page, safe_ps)
+
+    resolved_docs = await get_resolved_assets(
+        db, app_instance_id=app_instance_id, sort=sort, order=order, asset_ids=page_ids
+    )
+    by_id = {d["id"]: d for d in resolved_docs}
+    items = [by_id[pid] for pid in page_ids if pid in by_id]
+    return page_response(items, total, safe_page, safe_ps)
 
 
 async def get_resolved_single_asset(

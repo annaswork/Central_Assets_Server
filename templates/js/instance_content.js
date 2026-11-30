@@ -664,12 +664,13 @@ function initFolderDragDrop() {
       this.style.opacity = '1';
       draggedCard = null;
 
-      // Update folder sequence badges to #1, #2, #3...
+      // Update folder sequence badges respecting current folder page offset
+      const folderOffset = parseInt(container.dataset.folderOffset || '0', 10) || 0;
       const cards = container.querySelectorAll('.folder-card');
       const orderedIds = [];
       cards.forEach((c, idx) => {
         const badge = c.querySelector('.folder-seq-badge');
-        if (badge) badge.textContent = `#${idx + 1}`;
+        if (badge) badge.textContent = `#${folderOffset + idx + 1}`;
         if (c.dataset.catId) orderedIds.push(c.dataset.catId);
       });
 
@@ -681,7 +682,8 @@ function initFolderDragDrop() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               type: 'category',
-              ordered_ids: orderedIds
+              ordered_ids: orderedIds,
+              start: folderOffset
             })
           });
           const data = await res.json();

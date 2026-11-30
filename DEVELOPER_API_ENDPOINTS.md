@@ -190,10 +190,13 @@ Fetches the optional top-level groups (e.g. "Seasonal", "Festive") above categor
 | Parameter | Type | Required | Default | Description |
 | :--- | :--- | :--- | :--- | :--- |
 | `only_enabled` | `boolean` | No | `false` | If `true`, returns only enabled super categories. |
+| `page` | `integer` | No | `1` | 1-based page number (response body remains a JSON array). |
+| `page_size` (`pageSize`) | `integer` | No | App `page_size` (`20`) | Items per page (`1–500`). Defaults to the app instance's configured `page_size`. |
 
 * **Request Body:** None
 
 #### Response (`200 OK`)
+Always returns a JSON array (`[...]`) and pagination headers `X-Total-Count`, `X-Page`, `X-Page-Size`, `X-Has-Next`. Passing `page` or `page_size` preserves the array response structure.
 ```json
 [
   {
@@ -231,10 +234,13 @@ Fetches the list of categories assigned to this app instance, optionally limited
 | :--- | :--- | :--- | :--- | :--- |
 | `only_enabled` | `boolean` | No | `false` | If `true`, returns only enabled categories. |
 | `superCategoryId` | `string` | No | `null` | Only categories inside this super category (instance super category `id`; its central source ID is also accepted). |
+| `page` | `integer` | No | `1` | 1-based page number (response body remains a JSON array). |
+| `page_size` (`pageSize`) | `integer` | No | App `page_size` (`20`) | Items per page (`1–500`). Defaults to the app instance's configured `page_size`. |
 
 * **Request Body:** None
 
 #### Response (`200 OK`)
+Always returns a JSON array (`[...]`) and pagination headers `X-Total-Count`, `X-Page`, `X-Page-Size`, `X-Has-Next`. Passing `page` or `page_size` preserves the array response structure.
 ```json
 [
   {
@@ -274,10 +280,13 @@ Fetches subcategories, optionally filtered by a parent category.
 | :--- | :--- | :--- | :--- | :--- |
 | `categoryId` | `string` | No | `null` | Filter by specific parent Category ID. |
 | `only_enabled` | `boolean` | No | `false` | If `true`, returns only enabled subcategories. |
+| `page` | `integer` | No | `1` | 1-based page number (response body remains a JSON array). |
+| `page_size` (`pageSize`) | `integer` | No | App `page_size` (`20`) | Items per page (`1–500`). Defaults to the app instance's configured `page_size`. |
 
 * **Request Body:** None
 
 #### Response (`200 OK`)
+Always returns a JSON array (`[...]`) and pagination headers `X-Total-Count`, `X-Page`, `X-Page-Size`, `X-Has-Next`. Passing `page` or `page_size` preserves the array response structure.
 ```json
 [
   {
@@ -318,10 +327,13 @@ Fetches assets with filtering, sorting, and metadata blocks.
 | `only_enabled` | `boolean` | No | `false` | If `true`, returns only enabled assets. |
 | `sort` | `string` | No | `null` | Sort field: `views`, `downloads`, `sequence`, `created_at`. |
 | `order` | `string` | No | `asc` | Sort direction: `asc` or `desc`. |
+| `page` | `integer` | No | `1` | 1-based page number (response body remains a JSON array). |
+| `page_size` (`pageSize`) | `integer` | No | App `page_size` (`20`) | Items per page (`1–500`). Defaults to the app instance's configured `page_size`. |
 
 * **Request Body:** None
 
 #### Response (`200 OK`)
+Always returns a JSON array (`[...]`) and pagination headers `X-Total-Count`, `X-Page`, `X-Page-Size`, `X-Has-Next`. Passing `page` or `page_size` preserves the array response structure.
 ```json
 [
   {

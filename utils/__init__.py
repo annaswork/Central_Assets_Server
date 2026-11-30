@@ -26,6 +26,7 @@ from utils.responses import (
     bulk_item_result,
     bulk_response,
     error_response,
+    instance_paginated_response,
     page_response,
     safe_redirect_url,
 )
@@ -56,6 +57,7 @@ __all__ = [
     "generate_thumbnail",
     "get_image_dimensions",
     "has_alpha_channel",
+    "instance_paginated_response",
     "is_valid_object_id",
     "is_valid_package_name",
     "page_response",

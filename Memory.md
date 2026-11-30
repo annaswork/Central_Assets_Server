@@ -808,6 +808,19 @@ Requires `manager_session` cookie. Central Data endpoints (`/super-categories`, 
   - Added `#btnDetachSelectedFolders` (`🗑️ Detach All Selected`) to `#folderBulkActionsBar` (`templates/partials/instance_super_categories.html`) and `#btnDetachSelectedAssets` (`🗑️ Detach All Selected`) to `#assetBulkActionsBar` (Admin & Manager `content.html`, active across both List and Block views).
 - **Verified:** Covered by `tests/test_bulk_detach.py` plus headless Chromium E2E checks across Admin and Manager portals (`Valentine's Day` single detach cancel/confirm, multi-folder detach with special characters & mixed category+child cascade, List + Block view asset bulk detach, and Central Library integrity).
 
+### Update 33: Per-App Configurable Pagination Across Instance Data Readings & Portals
+- **Per-App `page_size` Model & Settings (`config/constants.py`, `database/models/app_instance.py`, `controller/app_instance_controller.py`, `router/deps.py`):**
+  - Added `MAX_APP_PAGE_SIZE = 500` and `page_size` (`1..500`, default `DEFAULT_PAGE_SIZE = 20`, alias `pageSize`) across `AppInstanceCreate`, `AppInstanceUpdate`, `AppInstanceOut`, and `AppInstanceInDB`.
+  - Added `resolve_app_page_size()`, `get_instance_page_size()`, and `update_instance_page_size()` (`ValidationError` on invalid/out-of-range inputs), plus `extract_instance_page_size_setting()` in `router/deps.py`.
+- **Database-Level Paginated Reads & Uniform List Responses (`controller/catalog_controller.py`, `router/v1/_instance_catalog_routes.py`, `router/v1/catalog_router.py`, `router/v1/instance_content_router.py`, `utils/responses.py`, `middlewares/cors_middleware.py`):**
+  - Added `get_resolved_super_categories_page()`, `get_resolved_categories_page()`, `get_resolved_subcategories_page()`, and `get_resolved_assets_page()` so DB queries `$skip`/`$limit` to one page (`idx_instance_asset_live_sequence` fast path on `sequence` sort; lightweight `get_asset_index` + page-only `get_resolved_assets` hydration on other sorts) instead of loading entire catalogs in memory. Kept unpaginated `get_resolved_*` signatures intact for internal callers.
+  - Shared `register_instance_catalog_read_routes(router)` across `/api/v1/instance/{id}` and `/api/v1/app-instances/{id}` (`super-categories`, `categories`, `subcategories`, `assets`). Responses **always** return a bare JSON array (`[...]`) whether `page` / `page_size` (`pageSize`) is passed or omitted so existing mobile apps decoding lists never break, while paginating by the app's configured `page_size` (or query override) and exposing CORS headers `X-Total-Count`, `X-Page`, `X-Page-Size`, `X-Has-Next`. `GET /catalog` remains full-tree unpaginated.
+- **Admin & Manager Portal Pagination + Page-Size Controls (`controller/instance_workspace_controller.py`, `router/{admin,manager}/instance_routes.py`, `templates/...`):**
+  - Updated `build_instance_content()` to default asset & folder `page_size` to the app instance's `page_size` (`1..500`, no arbitrary clamping to preset dropdown tuples) and added `folder_pagination` / `folder_offset` + `resolve_content_active_tab()`.
+  - Exposed `PATCH`/`POST /admin/instances/{id}/settings` and `PATCH`/`POST /manager/instances/{instance_id}/settings` (guarded by `verify_manager_instance_access`).
+  - Added shared `templates/partials/instance_page_size_control.html` in Admin & Manager content headers, `page_size` field on `templates/instances/form.html` & list views, parameterized `templates/partials/pagination.html` (`page_param`, `page_size_param`, `tab_value`) for Folders + Assets tabs, and updated `folderOffset`-aware reorder JS (`instance_content.js`, `manager_instance_content.js`).
+- **Verified:** Covered by `tests/test_instance_pagination.py`, `test_instance_isolation.py`, `test_instance_workspace.py`, `test_api_key_isolation.py`, and `test_manager_api_usage.py`.
+
 ---
 
 ## 9. Project Directory Tree & Key File Map
@@ -937,7 +950,7 @@ Requires `manager_session` cookie. Central Data endpoints (`/super-categories`, 
 3. **Preserve Alpha Transparency:** Any image cropping or resizing operation must maintain RGBA / alpha channels without introducing black or white background fills.
 4. **GIF Dither Suppression & Clean Disposal:** Always use `clean_frame_dither(frame)`, `dither=Image.Dither.NONE`, and `disposal=2` (restore background) when saving multi-frame animated GIFs to avoid animation ghosting and quantization noise.
 5. **Video Encoding Dimensions:** All video crops must enforce even dimensions ($w \% 2 == 0, h \% 2 == 0$) for H.264 compatibility, and attach `+faststart` metadata for streaming.
-6. **Dynamic Pagination Limits:** All catalog listing endpoints must constrain `page_size` to $1 \le \text{page\_size} \le 500$ and support standard steps (20, 40, 60, 100, 200).
+6. **Dynamic Pagination Limits:** All central listing endpoints constrain `page_size` to $1 \le \text{page\_size} \le 100$ (or `500` where configured) and per-app instance readings + workspace views default to each app instance's configured `page_size` ($1 \le \text{page\_size} \le 500$, default `20`), supporting request-level overrides via `?page_size=` and standard steps (`20, 40, 60, 100, 200`).
 7. **Duplicate Name Guards:** Folder creation must verify case-insensitive uniqueness within that instance and parent category to prevent user confusion.
 8. **Cascading Detach:** Detaching a category folder must soft-delete its child subcategories and referenced assets within that specific app instance. Detaching a super category detaches its categories the same way.
 9. **Super Category Link Direction:** Only categories reference a super category (`super_category_id`). Never add super-category ids to subcategories, assets or storage paths.

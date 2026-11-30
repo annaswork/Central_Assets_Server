@@ -5,6 +5,7 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 from pydantic import ValidationError as PydanticValidationError
 
 from authorization.admin_session import get_current_admin_session
+from config.constants import MAX_APP_PAGE_SIZE
 from config.paths import TEMPLATES_DIR
 from controller.app_instance_controller import (
     create_app_instance,
@@ -12,6 +13,7 @@ from controller.app_instance_controller import (
     get_app_instance,
     list_app_instances,
     update_app_instance,
+    update_instance_page_size,
 )
 from controller.base_controller import serialize_mongo_doc
 from controller.catalog_controller import get_resolved_single_asset
@@ -23,11 +25,12 @@ from controller.instance_workspace_controller import (
     parse_bulk_folder_tags_payload,
     parse_folder_override_payload,
     parse_reference_payload,
-    set_instance_tag_list,
     picker_assets,
     picker_categories,
     picker_subcategories,
+    resolve_content_active_tab,
     set_category_super_category,
+    set_instance_tag_list,
 )
 from controller.manager_upload_controller import (
     apply_frame_editor_save,
@@ -60,7 +63,7 @@ from database.models.instance_content import (
     BulkDistributeSubcategoryAssetsPayload,
     DistributeTiersPayload,
 )
-from router.deps import get_db
+from router.deps import extract_instance_page_size_setting, get_db
 from utils.errors import ValidationError
 from utils.ids import to_object_id
 
@@ -72,6 +75,7 @@ router = APIRouter(prefix="/instances", tags=["Admin App Instances"])
 async def admin_list_instances(
     request: Request,
     page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=MAX_APP_PAGE_SIZE),
     search: str | None = None,
     db: AsyncIOMotorDatabase = Depends(get_db),
 ) -> Response:
@@ -79,7 +83,7 @@ async def admin_list_instances(
     if not session:
         return RedirectResponse(url="/admin/login", status_code=303)
 
-    data = await list_app_instances(db, page=page, page_size=20, search=search)
+    data = await list_app_instances(db, page=page, page_size=page_size, search=search)
     return templates.TemplateResponse(
         request=request,
         name="instances/list.html",
@@ -115,6 +119,7 @@ async def admin_create_instance(
     request: Request,
     name: str = Form(...),
     package_name: str | None = Form(default=None),
+    page_size: str | None = Form(default=None),
     db: AsyncIOMotorDatabase = Depends(get_db),
 ) -> Response:
     session = get_current_admin_session(request)
@@ -132,6 +137,7 @@ async def admin_create_instance(
             AppInstanceCreate(
                 name=name.strip(),
                 package_name=clean_pkg,
+                page_size=page_size,
             ),
         )
         return RedirectResponse(url="/admin/instances", status_code=303)
@@ -141,7 +147,7 @@ async def admin_create_instance(
             name="instances/form.html",
             context={
                 "session": session,
-                "instance": {"name": name, "package_name": package_name},
+                "instance": {"name": name, "package_name": package_name, "page_size": page_size},
                 "error": str(err),
                 "active_tab": "instances",
             },
@@ -178,6 +184,7 @@ async def admin_update_instance(
     id: str,
     name: str = Form(...),
     package_name: str | None = Form(default=None),
+    page_size: str | None = Form(default=None),
     db: AsyncIOMotorDatabase = Depends(get_db),
 ) -> Response:
     session = get_current_admin_session(request)
@@ -189,6 +196,7 @@ async def admin_update_instance(
         if (package_name and package_name.strip() and package_name.strip().lower() != "none")
         else None
     )
+    clean_ps = page_size.strip() if (page_size is not None and page_size.strip()) else None
     try:
         await update_app_instance(
             db,
@@ -196,6 +204,7 @@ async def admin_update_instance(
             data=AppInstanceUpdate(
                 name=name.strip(),
                 package_name=clean_pkg,
+                page_size=clean_ps,
             ),
         )
         return RedirectResponse(url="/admin/instances", status_code=303)
@@ -205,12 +214,36 @@ async def admin_update_instance(
             name="instances/form.html",
             context={
                 "session": session,
-                "instance": {"id": id, "name": name, "package_name": package_name},
+                "instance": {
+                    "id": id,
+                    "name": name,
+                    "package_name": package_name,
+                    "page_size": page_size,
+                },
                 "error": str(err),
                 "active_tab": "instances",
             },
             status_code=400,
         )
+
+
+@router.patch("/{id}/settings")
+@router.post("/{id}/settings")
+async def admin_update_instance_settings(
+    request: Request,
+    id: str,
+    db: AsyncIOMotorDatabase = Depends(get_db),
+) -> Response:
+    """Update per-app instance settings such as default page_size."""
+    session = get_current_admin_session(request)
+    if not session:
+        return JSONResponse(status_code=401, content={"success": False, "message": "Unauthorized"})
+    raw_page_size = await extract_instance_page_size_setting(request)
+    updated = await update_instance_page_size(db, id, raw_page_size)
+    return JSONResponse(
+        status_code=200,
+        content={"success": True, "id": updated["id"], "page_size": updated["page_size"]},
+    )
 
 
 @router.get("/{id}/content")
@@ -230,7 +263,9 @@ async def admin_instance_content_view(
     folder_super: str | None = None,
     superCategoryId: str | None = None,
     page: int = Query(default=1, ge=1),
-    page_size: int = Query(default=20, ge=1, le=500),
+    page_size: int | None = Query(default=None, ge=1, le=MAX_APP_PAGE_SIZE),
+    folder_page: int = Query(default=1, ge=1),
+    folder_page_size: int | None = Query(default=None, ge=1, le=MAX_APP_PAGE_SIZE),
     db: AsyncIOMotorDatabase = Depends(get_db),
 ) -> Response:
     session = get_current_admin_session(request)
@@ -254,11 +289,23 @@ async def admin_instance_content_view(
         super_category_id=superCategoryId,
         page=page,
         page_size=page_size,
+        folder_page=folder_page,
+        folder_page_size=folder_page_size,
     )
     unresolved = await get_unresolved_references(db, app_instance_id=id)
 
-    active_tab_selection = tab or (
-        "assets" if (categoryId or subCategoryId or superCategoryId or ctx["selected_type"] or search_query) else "folders"
+    explicit_tab = tab or request.query_params.get("active_section")
+    active_tab_selection = resolve_content_active_tab(
+        request.query_params,
+        explicit_tab=explicit_tab,
+        category_id=categoryId,
+        sub_category_id=subCategoryId,
+        super_category_id=superCategoryId,
+        selected_type=ctx["selected_type"],
+        search_query=search_query,
+        folder_cat=folder_cat,
+        folder_sort=folder_sort,
+        folder_search=folder_search,
     )
 
     return templates.TemplateResponse(

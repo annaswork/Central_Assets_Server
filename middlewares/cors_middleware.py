@@ -14,5 +14,12 @@ def setup_cors_middleware(app: FastAPI) -> None:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=["X-Request-ID", "Retry-After"],
+        expose_headers=[
+            "X-Request-ID",
+            "Retry-After",
+            "X-Total-Count",
+            "X-Page",
+            "X-Page-Size",
+            "X-Has-Next",
+        ],
     )

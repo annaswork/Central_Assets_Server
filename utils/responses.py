@@ -3,6 +3,10 @@
 from collections.abc import Sequence
 from typing import Any, TypeVar
 
+from bson import ObjectId
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
+
 T = TypeVar("T")
 
 
@@ -21,6 +25,26 @@ def page_response(
         "page_size": page_size,
         "has_next": has_next,
     }
+
+
+def instance_paginated_response(page_data: dict[str, Any]) -> JSONResponse:
+    """Return the paginated items array with X-* pagination metadata headers."""
+    items = page_data.get("items", [])
+    total = int(page_data.get("total", 0))
+    page = int(page_data.get("page", 1))
+    page_size = int(page_data.get("page_size", 20))
+    has_next = bool(page_data.get("has_next", False))
+
+    headers = {
+        "X-Total-Count": str(total),
+        "X-Page": str(page),
+        "X-Page-Size": str(page_size),
+        "X-Has-Next": "true" if has_next else "false",
+    }
+    return JSONResponse(
+        content=jsonable_encoder(items, custom_encoder={ObjectId: str}),
+        headers=headers,
+    )
 
 
 def error_response(

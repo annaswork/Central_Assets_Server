@@ -805,19 +805,20 @@ window.moveCategory = function (catId, direction) {
     targetCard.before(movingCard);
   }
 
-  // Update badges
+  // Update badges respecting current folder page offset
+  const folderOffset = parseInt(container.dataset.folderOffset || '0', 10) || 0;
   const updatedCards = container.querySelectorAll('.manager-cat-card');
   const orderedIds = [];
   updatedCards.forEach((c, i) => {
     const badge = c.querySelector('.cat-seq-badge');
-    if (badge) badge.textContent = `#${i + 1}`;
+    if (badge) badge.textContent = `#${folderOffset + i + 1}`;
     if (c.dataset.catId) orderedIds.push(c.dataset.catId);
   });
 
-  saveCategoryOrder(orderedIds);
+  saveCategoryOrder(orderedIds, folderOffset);
 };
 
-async function saveCategoryOrder(orderedIds) {
+async function saveCategoryOrder(orderedIds, start = 0) {
   if (!orderedIds || orderedIds.length === 0) return;
   showToast('Saving category sequence...', 'info');
   try {
@@ -826,7 +827,8 @@ async function saveCategoryOrder(orderedIds) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         type: 'category',
-        ordered_ids: orderedIds
+        ordered_ids: orderedIds,
+        start: start
       })
     });
     const data = await res.json();
@@ -968,15 +970,16 @@ function initCategoryDragDrop() {
       this.style.opacity = '1';
       draggedCat = null;
 
+      const folderOffset = parseInt(container.dataset.folderOffset || '0', 10) || 0;
       const cards = container.querySelectorAll('.manager-cat-card');
       const orderedIds = [];
       cards.forEach((c, idx) => {
         const badge = c.querySelector('.cat-seq-badge');
-        if (badge) badge.textContent = `#${idx + 1}`;
+        if (badge) badge.textContent = `#${folderOffset + idx + 1}`;
         if (c.dataset.catId) orderedIds.push(c.dataset.catId);
       });
 
-      saveCategoryOrder(orderedIds);
+      saveCategoryOrder(orderedIds, folderOffset);
     });
   });
 }

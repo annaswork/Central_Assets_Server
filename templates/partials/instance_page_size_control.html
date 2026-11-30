@@ -1,0 +1,68 @@
+<span class="instance-page-size-control" style="display:inline-flex; align-items:center; gap:0.4rem; margin-left:0.65rem; vertical-align:middle;">
+  <label for="instanceDefaultPageSizeInput" style="font-size:0.8rem; color:var(--md-sys-color-on-surface-variant);">Page Size:</label>
+  <input
+    type="number"
+    id="instanceDefaultPageSizeInput"
+    min="1"
+    max="500"
+    value="{{ instance.page_size or 20 }}"
+    class="input"
+    style="width:72px; height:28px; min-height:28px; padding:0.15rem 0.45rem; font-size:0.82rem; display:inline-block;"
+    aria-label="Default page size per page (1 to 500)"
+    onkeydown="if (event.key === 'Enter') { event.preventDefault(); saveInstanceDefaultPageSize('{{ portal_base }}', '{{ instance.id }}'); }"
+  >
+  <button
+    type="button"
+    id="instanceDefaultPageSizeBtn"
+    class="btn btn-outlined btn-sm"
+    style="min-height:28px; padding:0.15rem 0.6rem; font-size:0.78rem;"
+    onclick="saveInstanceDefaultPageSize('{{ portal_base }}', '{{ instance.id }}')"
+  >Save</button>
+  <span id="instanceDefaultPageSizeStatus" style="font-size:0.78rem; color:var(--md-sys-color-primary); display:none;"></span>
+</span>
+<script>
+window.saveInstanceDefaultPageSize = async function(portalBase, instanceId) {
+  const input = document.getElementById('instanceDefaultPageSizeInput');
+  const btn = document.getElementById('instanceDefaultPageSizeBtn');
+  const status = document.getElementById('instanceDefaultPageSizeStatus');
+  if (!input) return;
+  const val = parseInt(input.value, 10);
+  if (!Number.isInteger(val) || val < 1 || val > 500) {
+    if (typeof showToast === 'function') showToast('Page size must be between 1 and 500.', 'error');
+    else alert('Page size must be between 1 and 500.');
+    input.focus();
+    return;
+  }
+  if (btn) btn.disabled = true;
+  try {
+    const resp = await fetch(`${portalBase}/instances/${instanceId}/settings`, {
+      method: 'PATCH',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ page_size: val })
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data.success) {
+      const msg = (data && (data.detail || data.message)) || 'Failed to update page size';
+      if (typeof showToast === 'function') showToast(msg, 'error');
+      else alert(msg);
+      return;
+    }
+    if (status) {
+      status.textContent = `Saved (${data.page_size}/page)`;
+      status.style.display = 'inline';
+    }
+    const url = new URL(window.location.href);
+    url.searchParams.delete('page_size');
+    url.searchParams.delete('folder_page_size');
+    url.searchParams.delete('page');
+    url.searchParams.delete('folder_page');
+    window.location.href = url.toString();
+  } catch (err) {
+    if (typeof showToast === 'function') showToast('Network error updating page size.', 'error');
+    else alert('Network error updating page size.');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+};
+</script>

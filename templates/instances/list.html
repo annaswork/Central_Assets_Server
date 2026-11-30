@@ -60,7 +60,7 @@
                 Transferred from {{ inst.previous_owner_username }}
               </span>
             {% endif %}
-            <div style="font-size:0.8rem; font-family:monospace; color:var(--md-sys-color-on-surface-variant);">ID: {{ inst.id }}</div>
+            <div style="font-size:0.8rem; font-family:monospace; color:var(--md-sys-color-on-surface-variant);">ID: {{ inst.id }} · Page Size: {{ inst.page_size or 20 }}/page</div>
           </td>
           <td data-label="Package">
             {% set pkg = inst.package_name or inst.packageName %}

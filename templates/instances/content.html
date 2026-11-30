@@ -16,10 +16,11 @@
         <a href="/admin/instances">{{ instance.package_name or instance.packageName or 'No Package' }}</a>
         {% endif %}
       </div>
-      <p style="color:var(--md-sys-color-on-surface-variant); font-size:0.9rem;">
+      <div style="color:var(--md-sys-color-on-surface-variant); font-size:0.9rem; margin:0.25rem 0 0 0;">
         Package: <code>{{ instance.packageName or instance.package_name or '—' }}</code> | Instance ID:
         <code>{{ instance.id }}</code>
-      </p>
+        {% with portal_base = '/admin' %}{% include "partials/instance_page_size_control.html" %}{% endwith %}
+      </div>
     </div>
 
     <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
@@ -50,7 +51,7 @@
   <button type="button" id="tabBtnFolders"
     class="btn {% if is_assets_tab %}btn-outlined{% else %}btn-primary{% endif %}"
     onclick="switchInstanceTab('folders')" style="min-height:36px; padding:0.35rem 1rem;">
-    📁 Categories & Subcategories ({{ categories|length }}{% if (all_categories|length) != (categories|length) %} of {{
+    📁 Categories & Subcategories ({{ folder_pagination.total }}{% if (all_categories|length) != (folder_pagination.total) %} of {{
     all_categories|length }}{% endif %})
   </button>
   <button type="button" id="tabBtnAssets" class="btn {% if is_assets_tab %}btn-primary{% else %}btn-outlined{% endif %}"
@@ -88,6 +89,7 @@
       style="display:flex; justify-content:space-between; align-items:center; flex-wrap:nowrap; gap:0.75rem; width:100%;">
       <input type="hidden" name="tab" value="folders">
       {% if folder_super %}<input type="hidden" name="folder_super" value="{{ folder_super }}">{% endif %}
+      {% if request.query_params.get('folder_page_size') %}<input type="hidden" name="folder_page_size" value="{{ request.query_params.get('folder_page_size') }}">{% endif %}
       <div class="filter-group-left"
         style="display:flex; gap:0.75rem; align-items:center; flex-wrap:nowrap; flex-shrink:0; white-space:nowrap;">
         <select name="folder_cat" id="folderCategoryFilter" class="select" style="max-width:220px;"
@@ -130,7 +132,7 @@
   {% set portal_base = '/admin' %}
   {% include "partials/instance_super_categories.html" %}
 
-  <div id="folderCardsContainer" style="display:flex; flex-direction:column; gap:1.25rem;">
+  <div id="folderCardsContainer" data-folder-offset="{{ folder_offset or 0 }}" style="display:flex; flex-direction:column; gap:1.25rem;">
     {% if categories and categories|length > 0 %}
     {% for cat in categories %}
     {# A super category with 2+ categories here shows as one collapsible block (controller keeps them adjacent) #}
@@ -182,7 +184,7 @@
               <div style="min-width:0;">
                 <h3 class="instance-cat-title-row">
                   <span>{{ cat.name }}</span>
-                  <span class="badge badge-secondary folder-seq-badge" style="font-size:0.75rem;">#{{ loop.index }}</span>
+                  <span class="badge badge-secondary folder-seq-badge" style="font-size:0.75rem;">#{{ (folder_offset or 0) + loop.index }}</span>
                   <span class="badge badge-secondary" style="font-size:0.74rem;">Category Folder</span>
                   <span class="asset-card-premium-pill" data-premium-tag="{{ cat.id }}"{% if not cat.is_premium %} style="display:none;" hidden{% endif %}>Premium</span>
                   <span class="asset-card-premium-pill asset-card-rewarded-pill" data-rewarded-tag="{{ cat.id }}"{% if not (cat.is_rewarded or cat.isRewarded) %} style="display:none;" hidden{% endif %}>Rewarded</span>
@@ -388,6 +390,7 @@
     </div>
     {% endif %}
   </div>
+  {% with pagination = folder_pagination, page_param = 'folder_page', page_size_param = 'folder_page_size', tab_value = 'folders' %}{% include "partials/pagination.html" %}{% endwith %}
 </div>
 
 <!-- SECTION 2: REFERENCED ASSETS -->
@@ -795,7 +798,7 @@
       </table>
     </div>
     {% with card_selectable = true %}{% include "partials/instance_asset_cards.html" %}{% endwith %}
-    {% with pagination = asset_pagination %}{% include "partials/pagination.html" %}{% endwith %}
+    {% with pagination = asset_pagination, tab_value = 'assets' %}{% include "partials/pagination.html" %}{% endwith %}
   </div>
 </div>
 
@@ -849,7 +852,7 @@
       <div id="parentCategoryWrap" class="form-group" style="margin-bottom:1rem; display:none;">
         <label class="label" for="parentCategorySelect">Parent Category *</label>
         <select id="parentCategorySelect" class="select" style="width:100%;">
-          {% for cat in categories %}
+          {% for cat in all_categories or categories %}
           <option value="{{ cat.sourceId or cat.id }}">{{ cat.name }}</option>
           {% endfor %}
         </select>

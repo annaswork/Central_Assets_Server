@@ -9,8 +9,13 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 from pydantic import ValidationError as PydanticValidationError
 
 from authorization.manager_session import get_current_manager_session
+from config.constants import MAX_APP_PAGE_SIZE
 from config.paths import TEMPLATES_DIR
-from controller.app_instance_controller import get_app_instance, list_app_instances
+from controller.app_instance_controller import (
+    get_app_instance,
+    list_app_instances,
+    update_instance_page_size,
+)
 from controller.asset_preview_controller import get_asset_preview_details
 from controller.base_controller import serialize_mongo_doc
 from controller.instance_workspace_controller import (
@@ -21,11 +26,12 @@ from controller.instance_workspace_controller import (
     parse_bulk_folder_tags_payload,
     parse_folder_override_payload,
     parse_reference_payload,
-    set_instance_tag_list,
     picker_assets,
     picker_categories,
     picker_subcategories,
+    resolve_content_active_tab,
     set_category_super_category,
+    set_instance_tag_list,
 )
 from controller.catalog_controller import get_resolved_single_asset
 from controller.manager_upload_controller import (
@@ -58,7 +64,7 @@ from database.models.instance_content import (
     BulkDistributeSubcategoryAssetsPayload,
     DistributeTiersPayload,
 )
-from router.deps import get_db, manager_central_restricted_response
+from router.deps import extract_instance_page_size_setting, get_db, manager_central_restricted_response
 from utils.datetimes import format_datetime_display, utc_now
 from utils.errors import ForbiddenError, NotFoundError, ValidationError
 from utils.ids import to_object_id
@@ -73,6 +79,7 @@ router = APIRouter(prefix="/instances", tags=["Manager App Instances"])
 async def manager_list_instances(
     request: Request,
     page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=MAX_APP_PAGE_SIZE),
     search: str | None = None,
     msg: str | None = Query(default=None),
     msg_type: str | None = Query(default="info"),
@@ -88,7 +95,7 @@ async def manager_list_instances(
 
     accessible_ids = await get_manager_accessible_instance_ids(db, user_id)
     instances_page = await list_app_instances(
-        db, page=page, page_size=20, search=search, instance_ids=accessible_ids
+        db, page=page, page_size=page_size, search=search, instance_ids=accessible_ids
     )
 
     # Decorate accessible instances
@@ -194,7 +201,8 @@ async def manager_create_instance_forbidden() -> Response:
 async def manager_instance_content(
     instance_id: str,
     request: Request,
-    active_section: str = Query(default="folders"),
+    active_section: str | None = Query(default=None),
+    tab: str | None = Query(default=None),
     category_id: str | None = None,
     sub_category_id: str | None = None,
     categoryId: str | None = None,
@@ -209,7 +217,9 @@ async def manager_instance_content(
     folder_super: str | None = None,
     superCategoryId: str | None = None,
     page: int = Query(default=1, ge=1),
-    page_size: int = Query(default=20, ge=1, le=500),
+    page_size: int | None = Query(default=None, ge=1, le=MAX_APP_PAGE_SIZE),
+    folder_page: int = Query(default=1, ge=1),
+    folder_page_size: int | None = Query(default=None, ge=1, le=MAX_APP_PAGE_SIZE),
     db: AsyncIOMotorDatabase = Depends(get_db),
 ) -> Response:
     """View and manage content imported into this app instance with full folder hierarchy."""
@@ -249,13 +259,23 @@ async def manager_instance_content(
         super_category_id=superCategoryId,
         page=page,
         page_size=page_size,
+        folder_page=folder_page,
+        folder_page_size=folder_page_size,
     )
 
-    # Auto-select active section
-    if request.query_params.get("tab") == "assets" or request.query_params.get("active_section") == "assets" or cat_id or sub_id or superCategoryId or ctx["selected_type"] or search_query:
-        active_section = "assets"
-    elif folder_cat or folder_search or (folder_sort and folder_sort not in ("sequence", "")):
-        active_section = "folders"
+    explicit_tab = tab or active_section
+    resolved_section = resolve_content_active_tab(
+        request.query_params,
+        explicit_tab=explicit_tab,
+        category_id=cat_id,
+        sub_category_id=sub_id,
+        super_category_id=superCategoryId,
+        selected_type=ctx["selected_type"],
+        search_query=search_query,
+        folder_cat=folder_cat,
+        folder_sort=folder_sort,
+        folder_search=folder_search,
+    )
 
     return templates.TemplateResponse(
         request=request,
@@ -267,11 +287,31 @@ async def manager_instance_content(
             "can_access_central_data": is_manager_central_data_allowed(manager),
             "instance": instance,
             "is_owner": is_owner,
-            "active_section": active_section,
+            "active_section": resolved_section,
             "selected_category_id": ctx["selected_cat"],
             "selected_subcategory_id": ctx["selected_subcat"],
             "active_tab": "instances",
         },
+    )
+
+
+@router.patch("/{instance_id}/settings")
+@router.post("/{instance_id}/settings")
+async def manager_update_instance_settings(
+    request: Request,
+    instance_id: str,
+    db: AsyncIOMotorDatabase = Depends(get_db),
+) -> Response:
+    """Allow managers with access to an app instance to update its default page_size."""
+    session = get_current_manager_session(request)
+    if not session:
+        return JSONResponse(status_code=401, content={"success": False, "message": "Unauthorized"})
+    await verify_manager_instance_access(db, session["user_id"], instance_id)
+    raw_page_size = await extract_instance_page_size_setting(request)
+    updated = await update_instance_page_size(db, instance_id, raw_page_size)
+    return JSONResponse(
+        status_code=200,
+        content={"success": True, "id": updated["id"], "page_size": updated["page_size"]},
     )
 
 

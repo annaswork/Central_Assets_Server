@@ -2,6 +2,17 @@
 {% if pdata and pdata.total is defined and pdata.page_size is defined and pdata.total > 0 %}
   {% set current_page = pdata.page | default(1) | int %}
   {% set total_pages = ((pdata.total + pdata.page_size - 1) // pdata.page_size) %}
+  {% set p_param = page_param if (page_param is defined and page_param) else 'page' %}
+  {% set ps_param = page_size_param if (page_size_param is defined and page_size_param) else 'page_size' %}
+  {% set tab_val = tab_value if (tab_value is defined and tab_value) else '' %}
+
+  {% macro _pagination_href(target_page) -%}
+    {%- if tab_val -%}
+      ?{{ request.url.include_query_params(**{p_param: target_page, 'tab': tab_val, 'active_section': tab_val}).query }}
+    {%- else -%}
+      ?{{ request.url.include_query_params(**{p_param: target_page}).query }}
+    {%- endif -%}
+  {%- endmacro %}
   
   <div class="pagination-wrapper">
     <div style="font-size:0.875rem; color:var(--md-sys-color-on-surface-variant); display:flex; align-items:center; gap:1.25rem; flex-wrap:wrap;">
@@ -14,7 +25,7 @@
 
       <div class="pagination-pagesize-group" style="display:inline-flex; align-items:center; gap:0.4rem; font-size:0.82rem; color:var(--md-sys-color-on-surface-variant);">
         <span>Show:</span>
-        <select class="select select-sm pagination-pagesize-select" onchange="changePaginationPageSize(this.value)" style="height:30px; padding:0 1.6rem 0 0.55rem; font-size:0.82rem; min-width:75px; border-radius:var(--md-shape-corner-small, 6px); background-color:var(--md-sys-color-surface-container, #1e293b); color:var(--md-sys-color-on-surface, #f8fafc); border:1px solid var(--md-sys-color-outline-variant, #334155);" title="Change number of items shown per page">
+        <select class="select select-sm pagination-pagesize-select" onchange="changePaginationPageSize(this.value, '{{ p_param }}', '{{ ps_param }}', '{{ tab_val }}')" style="height:30px; padding:0 1.6rem 0 0.55rem; font-size:0.82rem; min-width:75px; border-radius:var(--md-shape-corner-small, 6px); background-color:var(--md-sys-color-surface-container, #1e293b); color:var(--md-sys-color-on-surface, #f8fafc); border:1px solid var(--md-sys-color-outline-variant, #334155);" title="Change number of items shown per page">
           {% set standard_sizes = page_sizes if page_sizes is defined else [20, 40, 60, 100, 200] %}
           {% for size in standard_sizes %}
             <option value="{{ size }}" {% if pdata.page_size == size %}selected{% endif %}>{{ size }}</option>
@@ -31,7 +42,7 @@
       <nav aria-label="Pagination Navigation" class="pagination-nav">
         {# Previous page button #}
         {% if current_page > 1 %}
-          <a href="?{{ request.url.include_query_params(page=current_page - 1).query }}" class="btn btn-outlined pagination-prev-btn" title="Go to previous page">
+          <a href="{{ _pagination_href(current_page - 1) }}" class="btn btn-outlined pagination-prev-btn" title="Go to previous page">
             ‹ Previous
           </a>
         {% else %}
@@ -46,7 +57,7 @@
             {% if p == current_page %}
               <span class="btn btn-primary pagination-page-btn active" aria-current="page">{{ p }}</span>
             {% else %}
-              <a href="?{{ request.url.include_query_params(page=p).query }}" class="btn btn-outlined pagination-page-btn" title="Go to page {{ p }}">{{ p }}</a>
+              <a href="{{ _pagination_href(p) }}" class="btn btn-outlined pagination-page-btn" title="Go to page {{ p }}">{{ p }}</a>
             {% endif %}
           {% elif (current_page > 4 and p == 2) or (current_page < total_pages - 3 and p == total_pages - 1) %}
             <span class="pagination-ellipsis">…</span>
@@ -55,7 +66,7 @@
 
         {# Next page button #}
         {% if current_page < total_pages %}
-          <a href="?{{ request.url.include_query_params(page=current_page + 1).query }}" class="btn btn-outlined pagination-next-btn" title="Go to next page">
+          <a href="{{ _pagination_href(current_page + 1) }}" class="btn btn-outlined pagination-next-btn" title="Go to next page">
             Next ›
           </a>
         {% else %}
@@ -68,15 +79,21 @@
   </div>
 
   <script>
-  if (typeof changePaginationPageSize !== 'function') {
-    function changePaginationPageSize(size) {
-      const url = new URL(window.location.href);
-      url.searchParams.set('page_size', size);
+  window.changePaginationPageSize = function(size, pageParam, pageSizeParam, tabValue) {
+    const pParam = pageParam || 'page';
+    const psParam = pageSizeParam || 'page_size';
+    const url = new URL(window.location.href);
+    url.searchParams.set(psParam, size);
+    if (psParam === 'page_size') {
       url.searchParams.delete('pageSize');
       url.searchParams.delete('limit');
-      url.searchParams.set('page', '1');
-      window.location.href = url.toString();
     }
-  }
+    url.searchParams.set(pParam, '1');
+    if (tabValue) {
+      url.searchParams.set('tab', tabValue);
+      url.searchParams.set('active_section', tabValue);
+    }
+    window.location.href = url.toString();
+  };
   </script>
 {% endif %}

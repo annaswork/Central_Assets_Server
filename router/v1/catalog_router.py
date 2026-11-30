@@ -2,22 +2,16 @@
 
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Request
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pydantic import BaseModel, Field
 
 from analytics.counters import increment_asset_counter
 from authorization.instance_guard import get_instance_filter, require_instance_access
 from authorization.scopes import require_scope
-from controller.catalog_controller import (
-    get_instance_catalog,
-    get_resolved_assets,
-    get_resolved_categories,
-    get_resolved_single_asset,
-    get_resolved_subcategories,
-    get_resolved_super_categories,
-)
+from controller.catalog_controller import get_instance_catalog, get_resolved_single_asset
 from router.deps import get_db
+from router.v1._instance_catalog_routes import register_instance_catalog_read_routes
 from utils.errors import NotFoundError
 
 router = APIRouter(prefix="/instance/{id}", tags=["Client Catalog & Tracking"], dependencies=[Depends(require_instance_access)])
@@ -41,72 +35,7 @@ async def get_instance_catalog_endpoint(
     return await get_instance_catalog(db, app_instance_id=id)
 
 
-@router.get("/super-categories", dependencies=[Depends(require_scope("categories:read"))])
-async def get_instance_super_categories_endpoint(
-    id: str,
-    request: Request,
-    only_enabled: bool = Query(default=False),
-    db: AsyncIOMotorDatabase = Depends(get_db),
-) -> list[dict[str, Any]]:
-    """Resolved super categories (optional level above categories) for an app instance."""
-    get_instance_filter(request, target_instance_id=id)
-    return await get_resolved_super_categories(db, app_instance_id=id, only_enabled=only_enabled)
-
-
-@router.get("/categories", dependencies=[Depends(require_scope("categories:read"))])
-async def get_instance_categories_endpoint(
-    id: str,
-    request: Request,
-    only_enabled: bool = Query(default=False),
-    superCategoryId: str | None = Query(default=None),
-    db: AsyncIOMotorDatabase = Depends(get_db),
-) -> list[dict[str, Any]]:
-    """Retrieve resolved categories for a specific app instance."""
-    get_instance_filter(request, target_instance_id=id)
-    return await get_resolved_categories(
-        db, app_instance_id=id, only_enabled=only_enabled, super_category_id=superCategoryId
-    )
-
-
-@router.get("/subcategories", dependencies=[Depends(require_scope("categories:read"))])
-async def get_instance_subcategories_endpoint(
-    id: str,
-    request: Request,
-    categoryId: str | None = Query(default=None),
-    only_enabled: bool = Query(default=False),
-    db: AsyncIOMotorDatabase = Depends(get_db),
-) -> list[dict[str, Any]]:
-    """Retrieve resolved subcategories for a specific app instance."""
-    get_instance_filter(request, target_instance_id=id)
-    return await get_resolved_subcategories(
-        db, app_instance_id=id, category_id=categoryId, only_enabled=only_enabled
-    )
-
-
-@router.get("/assets", dependencies=[Depends(require_scope("assets:read"))])
-async def get_instance_assets_endpoint(
-    id: str,
-    request: Request,
-    categoryId: str | None = Query(default=None),
-    subCategoryId: str | None = Query(default=None),
-    only_enabled: bool = Query(default=False),
-    sort: str | None = Query(default=None),
-    order: str | None = Query(default=None),
-    tag: str | None = Query(default=None, description="Filter assets by tag"),
-    db: AsyncIOMotorDatabase = Depends(get_db),
-) -> list[dict[str, Any]]:
-    """Retrieve resolved assets for a specific app instance."""
-    get_instance_filter(request, target_instance_id=id)
-    return await get_resolved_assets(
-        db,
-        app_instance_id=id,
-        category_id=categoryId,
-        sub_category_id=subCategoryId,
-        only_enabled=only_enabled,
-        sort=sort,
-        order=order,
-        tag=tag,
-    )
+register_instance_catalog_read_routes(router)
 
 
 @router.get("/assets/{assetId}", dependencies=[Depends(require_scope("assets:read"))])

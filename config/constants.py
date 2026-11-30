@@ -74,6 +74,7 @@ DEFAULT_DOCUMENT_THUMBNAIL_URL: str = "/static/thumbnail_default.png"
 # Pagination limits
 DEFAULT_PAGE_SIZE: int = 20
 MAX_PAGE_SIZE: int = 100
+MAX_APP_PAGE_SIZE: int = 500
 
 # Sequence spacing
 SEQUENCE_STEP: int = 1

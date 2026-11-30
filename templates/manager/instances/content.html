@@ -18,9 +18,10 @@
         <span class="badge badge-secondary">Granted Access</span>
         {% endif %}
       </div>
-      <p style="color:var(--md-sys-color-on-surface-variant); font-size:0.9rem; margin:0.25rem 0 0 0;">
+      <div style="color:var(--md-sys-color-on-surface-variant); font-size:0.9rem; margin:0.25rem 0 0 0;">
         Package: <code>{{ instance.package_name or '—' }}</code> | Instance ID: <code>{{ instance.id }}</code>
-      </p>
+        {% with portal_base = '/manager' %}{% include "partials/instance_page_size_control.html" %}{% endwith %}
+      </div>
     </div>
 
     <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
@@ -54,7 +55,7 @@
   <button type="button" id="tabBtnFolders"
     class="btn {% if active_section != 'assets' %}btn-primary{% else %}btn-outlined{% endif %}"
     onclick="switchTab('folders')">
-    📁 Categories & Subcategories ({{ categories|length }}{% if (all_categories|length) != (categories|length) %} of {{
+    📁 Categories & Subcategories ({{ folder_pagination.total }}{% if (all_categories|length) != (folder_pagination.total) %} of {{
     all_categories|length }}{% endif %})
   </button>
   <button type="button" id="tabBtnAssets"
@@ -93,6 +94,7 @@
       <input type="hidden" name="active_section" value="folders">
       <input type="hidden" name="tab" value="folders">
       {% if folder_super %}<input type="hidden" name="folder_super" value="{{ folder_super }}">{% endif %}
+      {% if request.query_params.get('folder_page_size') %}<input type="hidden" name="folder_page_size" value="{{ request.query_params.get('folder_page_size') }}">{% endif %}
       <div class="filter-group-left"
         style="display:flex; gap:0.75rem; align-items:center; flex-wrap:nowrap; flex-shrink:0; white-space:nowrap;">
         <select name="folder_cat" id="managerFolderCategoryFilter" class="select" style="max-width:220px;"
@@ -135,7 +137,7 @@
   {% include "partials/instance_super_categories.html" %}
 
   {% if categories and categories|length > 0 %}
-  <div id="managerCategoriesContainer" style="display:flex; flex-direction:column; gap:1.25rem;">
+  <div id="managerCategoriesContainer" data-folder-offset="{{ folder_offset or 0 }}" style="display:flex; flex-direction:column; gap:1.25rem;">
     {% for cat in categories %}
     {# A super category with 2+ categories here shows as one collapsible block (controller keeps them adjacent) #}
     {% set sc_id = cat.superCategoryId %}
@@ -176,7 +178,7 @@
               <div style="min-width:0;">
                 <h3 class="instance-cat-title-row">
                   <span>{{ cat.name }}</span>
-                  <span class="badge badge-secondary cat-seq-badge" style="font-size:0.75rem;">#{{ loop.index }}</span>
+                  <span class="badge badge-secondary cat-seq-badge" style="font-size:0.75rem;">#{{ (folder_offset or 0) + loop.index }}</span>
                   <span class="badge badge-secondary" style="font-size:0.74rem;">Category Folder</span>
                   <span class="asset-card-premium-pill" data-premium-tag="{{ cat.id }}"{% if not cat.is_premium %} style="display:none;" hidden{% endif %}>Premium</span>
                   <span class="asset-card-premium-pill asset-card-rewarded-pill" data-rewarded-tag="{{ cat.id }}"{% if not (cat.is_rewarded or cat.isRewarded) %} style="display:none;" hidden{% endif %}>Rewarded</span>
@@ -405,6 +407,7 @@
     </div>
   </div>
   {% endif %}
+  {% with pagination = folder_pagination, page_param = 'folder_page', page_size_param = 'folder_page_size', tab_value = 'folders' %}{% include "partials/pagination.html" %}{% endwith %}
 </div>
 
 <!-- SECTION 2: REFERENCED ASSETS -->
@@ -818,7 +821,7 @@
     </div>
     {% endif %}
     {% with card_selectable = true %}{% include "partials/instance_asset_cards.html" %}{% endwith %}
-    {% with pagination = asset_pagination %}{% include "partials/pagination.html" %}{% endwith %}
+    {% with pagination = asset_pagination, tab_value = 'assets' %}{% include "partials/pagination.html" %}{% endwith %}
   </div>
 </div>
 

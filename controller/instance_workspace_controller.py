@@ -11,6 +11,8 @@ from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pymongo.errors import DuplicateKeyError, OperationFailure
 
+from config.constants import MAX_APP_PAGE_SIZE
+from controller.app_instance_controller import get_instance_page_size
 from controller.asset_controller import asset_has_type, list_assets
 from controller.catalog_controller import (
     _asset_match_filter,
@@ -41,7 +43,7 @@ from utils.ids import to_object_id
 from utils.sequencing import compute_next_sequence
 
 
-ASSET_PAGE_SIZES = (20, 40, 60, 80, 100)
+ASSET_PAGE_SIZES = (20, 40, 60, 100, 200)
 
 
 def _clean(val: str | None) -> str | None:
@@ -93,12 +95,23 @@ async def build_instance_content(
     folder_super: str | None = None,
     super_category_id: str | None = None,
     page: int = 1,
-    page_size: int = 20,
+    page_size: int | None = None,
+    folder_page: int = 1,
+    folder_page_size: int | None = None,
     extra_name_categories: list[dict[str, Any]] | None = None,
     extra_name_subcategories: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Resolve folders, live counts, and filtered assets for the instance content page."""
     inst_oid = to_object_id(instance_id)
+    default_ps = (
+        await get_instance_page_size(db, instance_id)
+        if (page_size is None or folder_page_size is None)
+        else ASSET_PAGE_SIZES[0]
+    )
+    resolved_page_size = max(1, min(int(page_size if page_size is not None else default_ps), MAX_APP_PAGE_SIZE))
+    resolved_folder_page_size = max(
+        1, min(int(folder_page_size if folder_page_size is not None else default_ps), MAX_APP_PAGE_SIZE)
+    )
     categories = await get_resolved_categories(db, app_instance_id=instance_id)
     all_subcategories = await get_resolved_subcategories(db, app_instance_id=instance_id)
     s_order = sort or "sequence"
@@ -191,7 +204,7 @@ async def build_instance_content(
         str(v) for c in categories if super_category_id and c.get("superCategoryId") == super_category_id
         for v in (c.get("id"), c.get("sourceId")) if v
     }
-    page_size = page_size if page_size in ASSET_PAGE_SIZES else ASSET_PAGE_SIZES[0]
+    page_size = resolved_page_size
 
     if indexed_page:
         match = await _asset_match_filter(db, inst_oid, category_id, sub_category_id)
@@ -330,8 +343,13 @@ async def build_instance_content(
         first_pos.setdefault(c.get("superCategoryId") or id(c), i)
     displayed_categories.sort(key=lambda c: first_pos[c.get("superCategoryId") or id(c)])
 
+    total_folders = len(displayed_categories)
+    f_page = max(1, min(int(folder_page), (total_folders + resolved_folder_page_size - 1) // resolved_folder_page_size or 1))
+    folder_offset = (f_page - 1) * resolved_folder_page_size
+    paged_categories = displayed_categories[folder_offset : folder_offset + resolved_folder_page_size]
+
     return {
-        "categories": displayed_categories,
+        "categories": paged_categories,
         "all_categories": categories,
         "subcategories": filtered_subcategories,
         "all_subcategories": all_subcategories,
@@ -353,6 +371,12 @@ async def build_instance_content(
         "selected_super": super_category_id or "",
         "asset_pagination": {"total": total_assets, "page": page, "page_size": page_size},
         "asset_offset": asset_offset,
+        "folder_pagination": {
+            "total": total_folders,
+            "page": f_page,
+            "page_size": resolved_folder_page_size,
+        },
+        "folder_offset": folder_offset,
         "page_sizes": ASSET_PAGE_SIZES,
     }
 
@@ -822,3 +846,36 @@ async def set_category_super_category(
     if not res.matched_count:
         raise ValidationError("Category not found in this app instance")
     return {"success": True, "category_id": category_id, "super_category_id": str(sup_id) if sup_id else None}
+
+
+def resolve_content_active_tab(
+    query_keys: Any,
+    *,
+    explicit_tab: str | None = None,
+    category_id: str | None = None,
+    sub_category_id: str | None = None,
+    super_category_id: str | None = None,
+    selected_type: str | None = None,
+    search_query: str = "",
+    folder_cat: str | None = None,
+    folder_sort: str | None = None,
+    folder_search: str | None = None,
+) -> str:
+    """Resolve whether the instance content workspace opens on 'folders' or 'assets'."""
+    if explicit_tab in ("folders", "assets"):
+        return explicit_tab
+    if "folder_page" in query_keys or "folder_page_size" in query_keys:
+        return "folders"
+    if (
+        category_id
+        or sub_category_id
+        or super_category_id
+        or selected_type
+        or search_query
+        or "page" in query_keys
+        or "page_size" in query_keys
+    ):
+        return "assets"
+    if folder_cat or folder_search or (folder_sort and folder_sort not in ("sequence", "")):
+        return "folders"
+    return "folders"

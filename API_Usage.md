@@ -219,9 +219,17 @@ GET /api/v1/instance/{instanceId}/catalog
 GET /api/v1/instance/{instanceId}/super-categories
 ```
 
-**Required Scope:** `categories:read` · **Query:** `only_enabled` (`boolean`, default `false`)
+**Required Scope:** `categories:read`
 
-**Response:** `200 OK` — Array of super category objects, sorted by `sequence`, then `name`.
+**Query Parameters:**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `only_enabled` | `boolean` | `false` | If `true`, returns only enabled super categories |
+| `page` | `integer` | `1` | 1-based page number (response body remains a JSON array) |
+| `page_size` (`pageSize`) | `integer` | App `page_size` (`20`) | Items per page (`1–500`). Defaults to the app instance's configured `page_size`. |
+
+**Response (`200 OK`):** Always returns a JSON array (`[...]`) paginated cleanly at the database layer using the app's configured `page_size` (or `?page_size=`), with headers `X-Total-Count`, `X-Page`, `X-Page-Size`, `X-Has-Next`. Sending `page` or `page_size` preserves the exact array structure.
 
 ```json
 [
@@ -255,8 +263,10 @@ GET /api/v1/instance/{instanceId}/categories
 |---|---|---|---|
 | `only_enabled` | `boolean` | `false` | If `true`, returns only enabled categories |
 | `superCategoryId` | `string` | — | Only categories inside this super category (instance super category `id`; its central source ID is also accepted) |
+| `page` | `integer` | `1` | 1-based page number (response body remains a JSON array) |
+| `page_size` (`pageSize`) | `integer` | App `page_size` (`20`) | Items per page (`1–500`). Defaults to the app's configured `page_size`. |
 
-**Response:** `200 OK` — Array of category objects (each includes `superCategoryId`, `null` when ungrouped)
+**Response:** `200 OK` — Array of category objects (paginated at the database layer; response structure never changes when `page` or `page_size` is sent). Pagination metadata is returned in HTTP headers `X-Total-Count`, `X-Page`, `X-Page-Size`, `X-Has-Next`. Each item includes `superCategoryId` (`null` when ungrouped).
 
 ```json
 [
@@ -300,8 +310,10 @@ GET /api/v1/instance/{instanceId}/subcategories
 |---|---|---|---|
 | `categoryId` | `string` | — | Filter by parent category ID |
 | `only_enabled` | `boolean` | `false` | If `true`, returns only enabled subcategories |
+| `page` | `integer` | `1` | 1-based page number (response body remains a JSON array) |
+| `page_size` (`pageSize`) | `integer` | App `page_size` (`20`) | Items per page (`1–500`). Defaults to the app's configured `page_size`. |
 
-**Response:** `200 OK` — Array of subcategory objects
+**Response:** `200 OK` — Array of subcategory objects (response structure remains a JSON array even when `page` or `page_size` is supplied, with headers `X-Total-Count`, `X-Page`, `X-Page-Size`, `X-Has-Next`).
 
 ```json
 [
@@ -334,11 +346,14 @@ GET /api/v1/instance/{instanceId}/assets
 |---|---|---|---|
 | `categoryId` | `string` | — | Filter by category ID |
 | `subCategoryId` | `string` | — | Filter by subcategory ID |
+| `tag` | `string` | — | Filter assets by tag |
 | `only_enabled` | `boolean` | `false` | If `true`, returns only enabled assets |
 | `sort` | `string` | — | Sort field (see [Sorting & Filtering](#6-sorting--filtering)) |
 | `order` | `string` | `asc` | Sort direction: `asc` or `desc` |
+| `page` | `integer` | `1` | 1-based page number (response body remains a JSON array) |
+| `page_size` (`pageSize`) | `integer` | App `page_size` (`20`) | Items per page (`1–500`). Defaults to the app's configured `page_size`. |
 
-**Response:** `200 OK` — Array of asset objects
+**Response:** `200 OK` — Array of asset objects (response structure remains a JSON array even when `page` or `page_size` is supplied, with headers `X-Total-Count`, `X-Page`, `X-Page-Size`, `X-Has-Next`). Only the requested page of assets is resolved from storage.
 
 ```json
 [

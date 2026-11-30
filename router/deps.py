@@ -1,15 +1,64 @@
 """Shared FastAPI router dependencies."""
 
+from dataclasses import dataclass
 from typing import Any
 
 from fastapi import Depends, Query, Request
 from fastapi.responses import JSONResponse
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
+from config.constants import MAX_APP_PAGE_SIZE
 from database.connection import get_database
 from database.models.api_key import ApiKeyInDB
 from utils.errors import UnauthorizedError
 from utils.pagination import PageParams
+
+
+@dataclass(frozen=True)
+class InstancePageRequest:
+    """Optional pagination parameters for per-app data reading endpoints."""
+
+    page: int | None = None
+    page_size: int | None = None
+
+
+def get_optional_instance_pagination(
+    page: int | None = Query(default=None, ge=1, description="1-based page number"),
+    page_size: int | None = Query(
+        default=None,
+        ge=1,
+        le=MAX_APP_PAGE_SIZE,
+        description=f"Items per page (defaults to app instance setting, max {MAX_APP_PAGE_SIZE})",
+    ),
+    pageSize: int | None = Query(default=None, ge=1, le=MAX_APP_PAGE_SIZE, include_in_schema=False),
+) -> InstancePageRequest:
+    """Extract optional instance pagination params without changing the array response shape."""
+    resolved_ps = page_size if page_size is not None else pageSize
+    return InstancePageRequest(page=page, page_size=resolved_ps)
+
+
+async def extract_instance_page_size_setting(request: Request) -> Any:
+    """Read `page_size` (or `pageSize`) from a JSON or form request body."""
+    content_type = (request.headers.get("content-type") or "").lower()
+    payload: Any = {}
+    if "application/json" in content_type:
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = {}
+    else:
+        try:
+            payload = dict(await request.form())
+        except Exception:
+            try:
+                payload = await request.json()
+            except Exception:
+                payload = {}
+    if not isinstance(payload, dict):
+        return None
+    if "page_size" in payload:
+        return payload.get("page_size")
+    return payload.get("pageSize")
 
 
 async def get_db() -> AsyncIOMotorDatabase:
