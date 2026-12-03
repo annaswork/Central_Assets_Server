@@ -1,11 +1,12 @@
 """Authorization middleware inspecting X-API-Key on /api/v1 routes and protected static media."""
 
-from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from authorization.admin_session import get_current_admin_session
 from authorization.api_key import verify_api_key
+from authorization.encryption import verify_media_signature
 from authorization.manager_session import get_current_manager_session
 from config.constants import ALL_SCOPES
 from controller.manager_controller import manager_can_access_static_media_path
@@ -72,23 +73,61 @@ def is_public_static_path(path: str) -> bool:
     return False
 
 
-class AuthorizationMiddleware(BaseHTTPMiddleware):
-    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
-        # Preflight CORS requests should bypass auth middleware
-        if request.method == "OPTIONS":
-            return await call_next(request)
+class AuthorizationMiddleware:
+    """Pure ASGI authorization middleware for /static and /api/v1."""
 
-        path = request.url.path
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        if scope.get("method") == "OPTIONS":
+            await self.app(scope, receive, send)
+            return
+
+        path = scope.get("path", "")
+
+        # Fast-path skip for admin/manager/health/docs/admin-assets routes
+        if not path.startswith("/static") and (not path.startswith("/api/v1") or path in PUBLIC_PATHS):
+            await self.app(scope, receive, send)
+            return
+
+        request = Request(scope, receive=receive)
 
         # 1. Static media protection (/static/...)
         if path.startswith("/static"):
             if is_public_static_path(path):
-                return await call_next(request)
+                await self.app(scope, receive, send)
+                return
+
+            # Check stateless HMAC-signed CDN/edge media URL (?exp=&sig=) before session/API-key checks
+            sig_param = request.query_params.get("sig")
+            exp_param = request.query_params.get("exp")
+            if sig_param is not None or exp_param is not None:
+                is_valid_sig, remaining_ttl = verify_media_signature(path, exp_param, sig_param)
+                if not is_valid_sig:
+                    resp = JSONResponse(
+                        status_code=401,
+                        content=error_response(
+                            "INVALID_MEDIA_SIGNATURE",
+                            "Media URL signature is invalid or expired",
+                        ),
+                    )
+                    await resp(scope, receive, send)
+                    return
+                request.state.media_signed_url = True
+                request.state.media_signed_ttl = remaining_ttl
+                await self.app(scope, receive, send)
+                return
 
             # Allow active Admin or Manager dashboard sessions to view media
             admin_session = get_current_admin_session(request)
             if admin_session:
-                return await call_next(request)
+                await self.app(scope, receive, send)
+                return
 
             manager_session = get_current_manager_session(request)
             if manager_session:
@@ -97,49 +136,56 @@ class AuthorizationMiddleware(BaseHTTPMiddleware):
                     db, manager_session["user_id"], path
                 )
                 if not allowed:
-                    return JSONResponse(
+                    resp = JSONResponse(
                         status_code=403,
                         content=error_response(
                             "FORBIDDEN",
                             "Central Data access is restricted for your account by an Administrator.",
                         ),
                     )
-                return await call_next(request)
+                    await resp(scope, receive, send)
+                    return
+                await self.app(scope, receive, send)
+                return
 
             # Protected media requires API key via X-API-Key header, query param (?api_key=...), or Authorization header
             raw_key = extract_api_key(request)
             if not raw_key:
-                return JSONResponse(
+                resp = JSONResponse(
                     status_code=401,
                     content=error_response(
                         "MISSING_API_KEY",
                         "API key is required to access protected media files",
                     ),
                 )
+                await resp(scope, receive, send)
+                return
 
             try:
                 db = get_database()
                 key_in_db = await verify_api_key(db, raw_key)
                 request.state.api_key = key_in_db
-                return await call_next(request)
+                await self.app(scope, receive, send)
+                return
             except UnauthorizedError as err:
-                return JSONResponse(
+                resp = JSONResponse(
                     status_code=401,
                     content=error_response(err.code, err.message, err.details),
                 )
+                await resp(scope, receive, send)
+                return
             except Exception as exc:
-                return JSONResponse(
+                resp = JSONResponse(
                     status_code=401,
                     content=error_response("INVALID_API_KEY", str(exc)),
                 )
+                await resp(scope, receive, send)
+                return
 
-        # 2. Only apply API key validation to /api/v1 routes
-        if not path.startswith("/api/v1") or path in PUBLIC_PATHS:
-            return await call_next(request)
-
-        # Allow OpenAPI JSON documentation on API paths
+        # 2. Allow OpenAPI JSON documentation on API paths
         if path.endswith("/openapi.json"):
-            return await call_next(request)
+            await self.app(scope, receive, send)
+            return
 
         raw_key = extract_api_key(request)
         if not raw_key:
@@ -155,29 +201,36 @@ class AuthorizationMiddleware(BaseHTTPMiddleware):
                     "rate_limit_per_min": 10000,
                     "app_surge_ceiling_per_min": 50000,
                 }
-                return await call_next(request)
+                await self.app(scope, receive, send)
+                return
 
-            return JSONResponse(
+            resp = JSONResponse(
                 status_code=401,
                 content=error_response(
                     "MISSING_API_KEY",
                     "API key is required",
                 ),
             )
+            await resp(scope, receive, send)
+            return
 
         try:
             db = get_database()
             key_in_db = await verify_api_key(db, raw_key)
             request.state.api_key = key_in_db
         except UnauthorizedError as err:
-            return JSONResponse(
+            resp = JSONResponse(
                 status_code=401,
                 content=error_response(err.code, err.message, err.details),
             )
+            await resp(scope, receive, send)
+            return
         except Exception as exc:
-            return JSONResponse(
+            resp = JSONResponse(
                 status_code=401,
                 content=error_response("INVALID_API_KEY", str(exc)),
             )
+            await resp(scope, receive, send)
+            return
 
-        return await call_next(request)
+        await self.app(scope, receive, send)

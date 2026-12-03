@@ -19,6 +19,7 @@ from database.repository import CentralRepository
 from controller.super_category_controller import resolve_super_category_id
 from utils.datetimes import utc_now
 from utils.errors import ConflictError, NotFoundError
+from utils.file_utils import with_content_version
 from utils.ids import to_object_id
 from utils.image_utils import generate_scaled_thumbnail
 from utils.responses import bulk_item_result, bulk_response
@@ -72,6 +73,30 @@ async def list_categories(
     return format_page_response(items, total, page, page_size)
 
 
+async def list_category_options(
+    db: AsyncIOMotorDatabase,
+    super_category_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Lightweight projection of all active central categories for dropdowns and name maps."""
+    query: dict[str, Any] = {"deleted_at": None}
+    if super_category_id:
+        query["super_category_id"] = to_object_id(super_category_id)
+    docs = (
+        await db[CATEGORIES]
+        .find(query, {"_id": 1, "name": 1, "super_category_id": 1, "sequence": 1})
+        .sort([("sequence", 1), ("name", 1)])
+        .to_list(length=5000)
+    )
+    return [
+        {
+            "id": str(d["_id"]),
+            "name": d.get("name", ""),
+            "super_category_id": str(d["super_category_id"]) if d.get("super_category_id") else None,
+        }
+        for d in docs
+    ]
+
+
 def in_super_category(categories: list[dict], super_category_id: str | None) -> list[dict]:
     """Categories belonging to the given super category (all of them when none is given)."""
     if not super_category_id:
@@ -102,7 +127,7 @@ async def create_category(db: AsyncIOMotorDatabase, data: CategoryCreate) -> dic
 
     thumb_url = data.thumbnail_url
     if not thumb_url and data.image_url and data.image_url.startswith("/static/"):
-        local_path = ROOT_DIR / data.image_url.lstrip("/")
+        local_path = ROOT_DIR / data.image_url.split("?")[0].lstrip("/")
         if local_path.exists() and local_path.is_file():
             try:
                 scaled_bytes, ext = generate_scaled_thumbnail(
@@ -111,7 +136,9 @@ async def create_category(db: AsyncIOMotorDatabase, data: CategoryCreate) -> dic
                 thumb_name = f"thumb_{local_path.stem}.{ext}"
                 dest = category_dir / thumb_name
                 dest.write_bytes(scaled_bytes)
-                thumb_url = f"/static/central_data/{folder_name}/{thumb_name}"
+                thumb_url = with_content_version(
+                    f"/static/central_data/{folder_name}/{thumb_name}", scaled_bytes
+                )
             except Exception:
                 pass
 
@@ -181,6 +208,9 @@ async def update_category(
 
     if update_fields:
         await repo.update_one({"_id": oid}, {"$set": update_fields})
+        from database.materialized import bump_catalog_versions_for_central
+
+        await bump_catalog_versions_for_central(db, cat_ids=[oid])
 
     updated = await repo.find_by_id(oid)
     return serialize_mongo_doc(updated)  # type: ignore
@@ -239,6 +269,9 @@ async def delete_category(
         )
 
     # Perform hard deletes centrally and cleanup filesystem
+    from database.materialized import bump_catalog_versions_for_central
+
+    await bump_catalog_versions_for_central(db, cat_ids=[oid])
     await repo.hard_delete({"_id": oid})
     await db[INSTANCE_CATEGORIES].delete_many({"source_id": oid})
     if cascade:

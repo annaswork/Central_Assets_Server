@@ -17,6 +17,7 @@ from database.models.subcategory import SubcategoryCreate, SubcategoryUpdate
 from database.repository import CentralRepository
 from utils.datetimes import utc_now
 from utils.errors import ConflictError, NotFoundError
+from utils.file_utils import with_content_version
 from utils.ids import to_object_id
 from utils.image_utils import generate_scaled_thumbnail
 from utils.responses import bulk_item_result, bulk_response
@@ -80,6 +81,37 @@ async def list_subcategories(
     return format_page_response(items, total, page, page_size)
 
 
+async def list_subcategory_options(
+    db: AsyncIOMotorDatabase,
+    category_id: str | None = None,
+    category_ids: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Lightweight projection of active central subcategories for dropdowns and name maps."""
+    query: dict[str, Any] = {"deleted_at": None}
+    if category_id:
+        try:
+            cat_oid = to_object_id(category_id)
+            query["$or"] = [{"category_id": cat_oid}, {"category_id": str(category_id)}]
+        except Exception:
+            query["category_id"] = str(category_id)
+    elif category_ids is not None:
+        query["category_id"] = {"$in": [to_object_id(c) for c in category_ids] + list(category_ids)}
+    docs = (
+        await db[SUBCATEGORIES]
+        .find(query, {"_id": 1, "name": 1, "category_id": 1, "sequence": 1})
+        .sort([("sequence", 1), ("name", 1)])
+        .to_list(length=10000)
+    )
+    return [
+        {
+            "id": str(d["_id"]),
+            "name": d.get("name", ""),
+            "category_id": str(d["category_id"]) if d.get("category_id") else "",
+        }
+        for d in docs
+    ]
+
+
 async def get_subcategory(db: AsyncIOMotorDatabase, subcategory_id: str) -> dict[str, Any]:
     """Retrieve a single central subcategory by ID."""
     repo = CentralRepository(db, SUBCATEGORIES)
@@ -117,7 +149,7 @@ async def create_subcategory(db: AsyncIOMotorDatabase, data: SubcategoryCreate) 
 
     thumb_url = data.thumbnail_url
     if not thumb_url and data.image_url and data.image_url.startswith("/static/"):
-        local_path = ROOT_DIR / data.image_url.lstrip("/")
+        local_path = ROOT_DIR / data.image_url.split("?")[0].lstrip("/")
         if local_path.exists() and local_path.is_file():
             try:
                 scaled_bytes, ext = generate_scaled_thumbnail(
@@ -126,7 +158,9 @@ async def create_subcategory(db: AsyncIOMotorDatabase, data: SubcategoryCreate) 
                 thumb_name = f"thumb_{local_path.stem}.{ext}"
                 dest = sub_dir / thumb_name
                 dest.write_bytes(scaled_bytes)
-                thumb_url = f"/static/central_data/{parent_folder}/{sub_folder}/{thumb_name}"
+                thumb_url = with_content_version(
+                    f"/static/central_data/{parent_folder}/{sub_folder}/{thumb_name}", scaled_bytes
+                )
             except Exception:
                 pass
 
@@ -198,6 +232,9 @@ async def update_subcategory(
 
     if update_fields:
         await repo.update_one({"_id": oid}, {"$set": update_fields})
+        from database.materialized import bump_catalog_versions_for_central
+
+        await bump_catalog_versions_for_central(db, sub_ids=[oid])
 
     updated = await repo.find_by_id(oid)
     return serialize_mongo_doc(updated)  # type: ignore
@@ -240,6 +277,9 @@ async def delete_subcategory(
             },
         )
 
+    from database.materialized import bump_catalog_versions_for_central
+
+    await bump_catalog_versions_for_central(db, sub_ids=[oid])
     await repo.hard_delete({"_id": oid})
     await db[INSTANCE_SUBCATEGORIES].delete_many({"source_id": oid})
     if cascade:

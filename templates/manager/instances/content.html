@@ -261,6 +261,8 @@
                 </button>
               </div>
             </div>
+            {% set matching_subs = subcategories_by_cat.get(cat.id, []) if subcategories_by_cat is defined else [] %}
+            {% if subcategories_by_cat is not defined %}
             {% set cat_source_id = cat.sourceId or cat.id %}
             {% set matching_subs = [] %}
             {% for sub in all_subcategories %}
@@ -268,6 +270,7 @@
             {% set _ = matching_subs.append(sub) %}
             {% endif %}
             {% endfor %}
+            {% endif %}
 
             {% if matching_subs|length > 0 %}
             <div class="subcategories-grid instance-sub-grid{% if matching_subs|length > 4 %} subs-collapsed{% endif %}"

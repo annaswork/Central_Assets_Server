@@ -12,7 +12,7 @@ from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from config.paths import get_category_dir
-from controller.base_controller import serialize_mongo_doc
+from controller.base_controller import group_counts_by_ids, serialize_mongo_doc
 from database.collections import (
     CATEGORIES,
     INSTANCE_CATEGORIES,
@@ -54,12 +54,13 @@ async def list_super_categories(db: AsyncIOMotorDatabase, search: str | None = N
     docs = await CentralRepository(db, SUPER_CATEGORIES).find_many(
         query, limit=1000, sort=[("sequence", 1), ("name", 1)]
     )
+    counts = await group_counts_by_ids(
+        db, CATEGORIES, "super_category_id", [d["_id"] for d in docs], include_str_forms=False
+    )
     items = []
     for doc in docs:
         item = serialize_mongo_doc(doc)
-        item["category_count"] = await db[CATEGORIES].count_documents(
-            {"super_category_id": doc["_id"], "deleted_at": None}
-        )
+        item["category_count"] = counts.get(str(doc["_id"]), 0)
         items.append(item)
     return items
 
@@ -118,6 +119,9 @@ async def update_super_category(
             fields[key] = getattr(data, key)
     if fields:
         await repo.update_one({"_id": oid}, {"$set": fields})
+        from database.materialized import bump_catalog_versions_for_central
+
+        await bump_catalog_versions_for_central(db, super_ids=[oid])
     return await get_super_category(db, str(oid))
 
 
@@ -137,6 +141,9 @@ async def delete_super_category(db: AsyncIOMotorDatabase, super_category_id: str
             details={"categories_count": assigned},
         )
 
+    from database.materialized import bump_catalog_versions_for_central
+
+    await bump_catalog_versions_for_central(db, super_ids=[oid])
     await repo.hard_delete({"_id": oid})
 
     inst_super_ids = await db[INSTANCE_SUPER_CATEGORIES].distinct("_id", {"source_id": oid})

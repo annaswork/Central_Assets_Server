@@ -1389,6 +1389,12 @@ async def create_instance_local_asset_for_instance(
             "updated_at": now,
             "deleted_at": None,
         }
+        from database.materialized import (
+            bump_instance_catalog_version,
+            compute_instance_asset_materialized,
+        )
+
+        doc.update(compute_instance_asset_materialized(None, doc))
         next_seq += 1
         try:
             res = await db[INSTANCE_ASSETS].insert_one(doc)
@@ -1396,6 +1402,7 @@ async def create_instance_local_asset_for_instance(
             raise ConflictError(
                 f"Asset '{asset_name}' conflicts with an existing item in this app folder."
             )
+        await bump_instance_catalog_version(db, inst_oid)
         return str(res.inserted_id)
 
     names_list_raw = payload.get("names_list")

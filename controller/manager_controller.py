@@ -1,6 +1,7 @@
 """Manager controller managing manager accounts, scoping, keys, messaging, and dashboard counts."""
 
 from datetime import datetime, timezone
+import re
 from typing import Any
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
@@ -153,6 +154,9 @@ async def update_manager_profile(
     if res.matched_count == 0:
         raise NotFoundError("Manager account not found")
 
+    from utils.perf_cache import user_profile_cache
+
+    user_profile_cache.delete(("manager", str(oid)))
     return await get_manager_by_id(db, manager_id)
 
 
@@ -461,7 +465,22 @@ async def manager_can_access_static_media_path(
             return inst_seg in accessible_ids
 
     match_vals = await _get_accessible_instance_match_values(db, manager_id)
-    candidates = [clean_path, clean_path.lstrip("/")]
+    path_matcher = re.compile(rf"^/?{re.escape(clean_path.lstrip('/'))}(\?|$)")
+
+    instance_url_fields = (
+        "thumbnail_url",
+        "image_url",
+        "overrides.thumbnail_url",
+        "overrides.image_url",
+        "overrides.more_fields.media_url",
+        "overrides.more_fields.image_url",
+        "overrides.more_fields.video_url",
+        "overrides.more_fields.audio_url",
+        "overrides.more_fields.file_url",
+        "overrides.more_fields.url",
+        "overrides.more_fields.thumbnail_url",
+        "overrides.more_fields.files.url",
+    )
 
     # Check direct override/native URLs stored on accessible instance rows
     for coll in (
@@ -474,20 +493,7 @@ async def manager_can_access_static_media_path(
             {
                 "app_instance_id": {"$in": match_vals},
                 "deleted_at": None,
-                "$or": [
-                    {"thumbnail_url": {"$in": candidates}},
-                    {"image_url": {"$in": candidates}},
-                    {"overrides.thumbnail_url": {"$in": candidates}},
-                    {"overrides.image_url": {"$in": candidates}},
-                    {"overrides.more_fields.media_url": {"$in": candidates}},
-                    {"overrides.more_fields.image_url": {"$in": candidates}},
-                    {"overrides.more_fields.video_url": {"$in": candidates}},
-                    {"overrides.more_fields.audio_url": {"$in": candidates}},
-                    {"overrides.more_fields.file_url": {"$in": candidates}},
-                    {"overrides.more_fields.url": {"$in": candidates}},
-                    {"overrides.more_fields.thumbnail_url": {"$in": candidates}},
-                    {"overrides.more_fields.files.url": {"$in": candidates}},
-                ],
+                "$or": [{field: path_matcher} for field in instance_url_fields],
             },
             {"_id": 1},
         )
@@ -501,6 +507,17 @@ async def manager_can_access_static_media_path(
         (INSTANCE_SUBCATEGORIES, SUBCATEGORIES),
         (INSTANCE_SUPER_CATEGORIES, SUPER_CATEGORIES),
     ]
+    central_asset_fields = (
+        "more_fields.media_url",
+        "more_fields.image_url",
+        "more_fields.video_url",
+        "more_fields.audio_url",
+        "more_fields.file_url",
+        "more_fields.url",
+        "more_fields.thumbnail_url",
+        "more_fields.files.url",
+        "more_fields.variants.url",
+    )
     for inst_coll, central_coll in linked_pairs:
         src_ids = await db[inst_coll].distinct(
             "source_id",
@@ -513,23 +530,11 @@ async def manager_can_access_static_media_path(
         if not src_ids:
             continue
         url_fields: list[dict[str, Any]] = [
-            {"thumbnail_url": {"$in": candidates}},
-            {"image_url": {"$in": candidates}},
+            {"thumbnail_url": path_matcher},
+            {"image_url": path_matcher},
         ]
         if central_coll == ASSETS:
-            url_fields.extend(
-                [
-                    {"more_fields.media_url": {"$in": candidates}},
-                    {"more_fields.image_url": {"$in": candidates}},
-                    {"more_fields.video_url": {"$in": candidates}},
-                    {"more_fields.audio_url": {"$in": candidates}},
-                    {"more_fields.file_url": {"$in": candidates}},
-                    {"more_fields.url": {"$in": candidates}},
-                    {"more_fields.thumbnail_url": {"$in": candidates}},
-                    {"more_fields.files.url": {"$in": candidates}},
-                    {"more_fields.variants.url": {"$in": candidates}},
-                ]
-            )
+            url_fields.extend({field: path_matcher} for field in central_asset_fields)
         hit = await db[central_coll].find_one(
             {"_id": {"$in": src_ids}, "deleted_at": None, "$or": url_fields},
             {"_id": 1},
@@ -547,10 +552,15 @@ async def manager_can_access_static_media_path(
 async def get_manager_dashboard_counts(
     db: AsyncIOMotorDatabase, manager_id: str
 ) -> dict[str, int]:
-    """Return counts of categories, subcategories, assets, and instances scoped to manager's access.
-    
-    Central data counts reflect distinct items referenced/imported by the manager's accessible instances.
-    """
+    """Return counts of categories, subcategories, assets, and instances scoped to manager's access."""
+    import asyncio
+    from utils.perf_cache import dashboard_cache
+
+    cache_key = ("manager_counts", str(manager_id))
+    cached = dashboard_cache.get(cache_key)
+    if cached is not None:
+        return dict(cached)
+
     accessible_ids = await get_manager_accessible_instance_ids(db, manager_id)
     if not accessible_ids:
         return {
@@ -561,40 +571,28 @@ async def get_manager_dashboard_counts(
         }
 
     accessible_oids = [to_object_id(i) for i in accessible_ids]
+    match_stage = {"$match": {"app_instance_id": {"$in": accessible_oids}, "deleted_at": None, "is_enabled": True}}
 
-    # Distinct categories referenced across accessible apps
-    cat_pipeline = [
-        {"$match": {"app_instance_id": {"$in": accessible_oids}, "deleted_at": None, "is_enabled": True}},
-        {"$group": {"_id": "$source_id"}},
-        {"$count": "total"},
-    ]
-    cat_res = await db[INSTANCE_CATEGORIES].aggregate(cat_pipeline).to_list(length=1)
-    cat_count = cat_res[0]["total"] if cat_res else 0
+    async def _count_distinct(coll: str) -> int:
+        res = await db[coll].aggregate(
+            [match_stage, {"$group": {"_id": "$source_id"}}, {"$count": "total"}]
+        ).to_list(length=1)
+        return int(res[0]["total"]) if res else 0
 
-    # Distinct subcategories referenced
-    sub_pipeline = [
-        {"$match": {"app_instance_id": {"$in": accessible_oids}, "deleted_at": None, "is_enabled": True}},
-        {"$group": {"_id": "$source_id"}},
-        {"$count": "total"},
-    ]
-    sub_res = await db[INSTANCE_SUBCATEGORIES].aggregate(sub_pipeline).to_list(length=1)
-    sub_count = sub_res[0]["total"] if sub_res else 0
+    cat_count, sub_count, asset_count = await asyncio.gather(
+        _count_distinct(INSTANCE_CATEGORIES),
+        _count_distinct(INSTANCE_SUBCATEGORIES),
+        _count_distinct(INSTANCE_ASSETS),
+    )
 
-    # Distinct assets referenced
-    asset_pipeline = [
-        {"$match": {"app_instance_id": {"$in": accessible_oids}, "deleted_at": None, "is_enabled": True}},
-        {"$group": {"_id": "$source_id"}},
-        {"$count": "total"},
-    ]
-    asset_res = await db[INSTANCE_ASSETS].aggregate(asset_pipeline).to_list(length=1)
-    asset_count = asset_res[0]["total"] if asset_res else 0
-
-    return {
+    counts = {
         "instances": len(accessible_ids),
         "categories": cat_count,
         "subcategories": sub_count,
         "assets": asset_count,
     }
+    dashboard_cache.set(cache_key, counts, ttl=15.0)
+    return dict(counts)
 
 
 # =========================================================================
@@ -778,6 +776,9 @@ async def update_manager_key_rate_limit(
         {"_id": key_doc["_id"]},
         {"$set": update_data},
     )
+    from authorization.api_key import invalidate_api_key_cache
+
+    invalidate_api_key_cache(key_doc.get("key_prefix"))
     return True
 
 

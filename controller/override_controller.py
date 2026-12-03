@@ -19,6 +19,10 @@ from database.collections import (
     INSTANCE_SUBCATEGORIES,
     INSTANCE_SUPER_CATEGORIES,
 )
+from database.materialized import (
+    bump_instance_catalog_version,
+    refresh_instance_asset_materialized,
+)
 from database.repository import instance_collection
 from utils.datetimes import utc_now
 from utils.errors import NotFoundError, ValidationError
@@ -127,6 +131,10 @@ async def update_item_settings_and_overrides(
 
     await instance_collection(db, col_name).update_one({"_id": doc["_id"]}, {"$set": set_fields})
     updated = await instance_collection(db, col_name).find_one({"_id": doc["_id"]})
+    if col_name == INSTANCE_ASSETS and updated:
+        await refresh_instance_asset_materialized(db, updated)
+    else:
+        await bump_instance_catalog_version(db, inst_oid)
     return updated  # type: ignore
 
 
@@ -172,6 +180,10 @@ async def reset_overrides(
         )
 
     updated = await instance_collection(db, col_name).find_one({"_id": doc["_id"]})
+    if col_name == INSTANCE_ASSETS and updated:
+        await refresh_instance_asset_materialized(db, updated)
+    else:
+        await bump_instance_catalog_version(db, inst_oid)
     return updated  # type: ignore
 
 
@@ -189,16 +201,20 @@ async def reorder_items(
     reorder_pairs = generate_sequence_reordering(ordered_ids, start)
     now = utc_now()
 
-    for item_id, seq in reorder_pairs:
-        oid = to_object_id(item_id)
-        await instance_collection(db, col_name).update_one(
+    ops = [
+        UpdateOne(
             {
                 "app_instance_id": inst_oid,
-                "$or": [{"_id": oid}, {"source_id": oid}],
+                "$or": [{"_id": to_object_id(item_id)}, {"source_id": to_object_id(item_id)}],
                 "deleted_at": None,
             },
             {"$set": {"sequence": seq, "updated_at": now}},
         )
+        for item_id, seq in reorder_pairs
+    ]
+    if ops:
+        await instance_collection(db, col_name).bulk_write(ops, ordered=False)
+    await bump_instance_catalog_version(db, inst_oid)
 
     return {"success": True, "reordered_count": len(reorder_pairs)}
 
@@ -222,14 +238,18 @@ async def bulk_update_flags(
         set_fields["is_premium"] = is_premium
 
     oids = [to_object_id(i) for i in ids]
-    res = await instance_collection(db, col_name).update_many(
-        {
-            "app_instance_id": inst_oid,
-            "$or": [{"_id": {"$in": oids}}, {"source_id": {"$in": oids}}],
-            "deleted_at": None,
-        },
-        {"$set": set_fields},
-    )
+    base_filter = {
+        "app_instance_id": inst_oid,
+        "$or": [{"_id": {"$in": oids}}, {"source_id": {"$in": oids}}],
+        "deleted_at": None,
+    }
+    res = await instance_collection(db, col_name).update_many(base_filter, {"$set": set_fields})
+    if col_name == INSTANCE_ASSETS and is_enabled is not None:
+        await instance_collection(db, col_name).update_many(
+            {**base_filter, "overrides.is_enabled": {"$exists": False}},
+            {"$set": {"effective_is_enabled": bool(is_enabled)}},
+        )
+    await bump_instance_catalog_version(db, inst_oid)
 
     return {"success": True, "modified_count": res.modified_count}
 
@@ -422,6 +442,8 @@ async def bulk_update_folder_tags(
                 tags_by_id[src_id] = t_list
 
     total_modified = cats_modified + subs_modified
+    if total_modified > 0:
+        await bump_instance_catalog_version(db, inst_oid)
     return {
         "success": True,
         "categories_modified": cats_modified,
@@ -715,6 +737,7 @@ async def distribute_item_tiers(
         {"_id": scope_doc["_id"]},
         {"$set": {"tier_distribution_settings": settings_doc, "updated_at": now}},
     )
+    await bump_instance_catalog_version(db, inst_oid)
 
     return {
         "success": True,
@@ -954,6 +977,7 @@ async def bulk_distribute_subcategory_assets(
             {"_id": inst_oid},
             {"$set": {"bulk_asset_tier_distribution_settings": bulk_settings_doc, "updated_at": now}},
         )
+    await bump_instance_catalog_version(db, inst_oid)
 
     return {
         "success": True,

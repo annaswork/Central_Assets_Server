@@ -8,7 +8,9 @@ import hashlib
 import hmac
 import secrets
 import string
+import time
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import bcrypt
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
@@ -127,3 +129,69 @@ def encrypt_api_key(full_key: str) -> str:
 def decrypt_api_key(token: str) -> str:
     """Decrypt a previously encrypted API key."""
     return _decrypt_text(token)
+
+
+def _media_signing_key() -> bytes:
+    """Return signing secret for static media HMAC tokens."""
+    secret = settings.MEDIA_SIGNING_SECRET or settings.SECRET_KEY
+    return secret.encode("utf-8")
+
+
+def get_media_signature_bucket(ttl_seconds: int | None = None, now: int | None = None) -> int:
+    """Return a quantized UNIX expiration timestamp so CDN/catalog responses share identical URLs."""
+    ttl = max(1, int(ttl_seconds or settings.MEDIA_SIGNED_URL_TTL_SECONDS or 86400))
+    step = max(1, min(3600, ttl // 4 or 1))
+    ts = int(now if now is not None else time.time())
+    return ((ts // step) * step) + ttl
+
+
+def sign_media_url(
+    url: str,
+    *,
+    ttl_seconds: int | None = None,
+    exp: int | None = None,
+) -> str:
+    """Attach stateless quantized HMAC `?exp=&sig=` parameters to a protected `/static/` URL."""
+    if not url:
+        return url
+    parts = urlsplit(url)
+    if not parts.path.startswith("/static/central_data/"):
+        return url
+    exp_val = int(exp) if exp is not None else get_media_signature_bucket(ttl_seconds)
+    payload = f"{parts.path}:{exp_val}".encode("utf-8")
+    sig = hmac.new(_media_signing_key(), payload, hashlib.sha256).hexdigest()[:32]
+    query_items = [
+        (k, v)
+        for k, v in parse_qsl(parts.query, keep_blank_values=True)
+        if k not in ("exp", "sig", "api_key", "apiKey", "key")
+    ]
+    query_items.extend([("exp", str(exp_val)), ("sig", sig)])
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query_items), parts.fragment))
+
+
+def verify_media_signature(
+    path: str,
+    exp: str | int | None,
+    sig: str | None,
+    *,
+    now: int | None = None,
+) -> tuple[bool, int]:
+    """Verify a stateless media HMAC signature; returns `(is_valid, remaining_ttl_seconds)`."""
+    if not path or exp is None or not sig:
+        return False, 0
+    try:
+        exp_val = int(exp)
+    except (TypeError, ValueError):
+        return False, 0
+
+    ts = int(now if now is not None else time.time())
+    remaining = exp_val - ts
+    if remaining <= 0:
+        return False, 0
+
+    clean_path = path.split("?", 1)[0]
+    payload = f"{clean_path}:{exp_val}".encode("utf-8")
+    expected = hmac.new(_media_signing_key(), payload, hashlib.sha256).hexdigest()[:32]
+    if hmac.compare_digest(expected, str(sig).strip()):
+        return True, remaining
+    return False, 0

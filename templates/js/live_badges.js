@@ -77,9 +77,20 @@
     }
   }
 
-  // Poll every 5 seconds, and poll immediately on page load
+  // Poll every 15s while tab is visible; only poll immediately on load when online presence dots exist
   document.addEventListener('DOMContentLoaded', () => {
-    pollNotificationBadges();
-    setInterval(pollNotificationBadges, 5000);
+    if (document.querySelector('[data-online-id]')) {
+      pollNotificationBadges();
+    }
+    setInterval(() => {
+      if (!document.hidden) {
+        pollNotificationBadges();
+      }
+    }, 15000);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) {
+        pollNotificationBadges();
+      }
+    });
   });
 })();

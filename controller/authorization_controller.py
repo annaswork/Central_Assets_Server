@@ -89,11 +89,15 @@ async def update_key_rate_limit(
     if app_surge_ceiling is not None:
         update_data["app_surge_ceiling_per_min"] = max(1, app_surge_ceiling)
 
+    existing = await db[API_KEYS].find_one({"_id": oid}, {"key_prefix": 1})
     res = await db[API_KEYS].update_one({"_id": oid}, {"$set": update_data})
     if res.matched_count == 0:
         from utils.errors import NotFoundError
 
         raise NotFoundError("API key not found")
+    from authorization.api_key import invalidate_api_key_cache
+
+    invalidate_api_key_cache(existing.get("key_prefix") if existing else None)
     return True
 
 

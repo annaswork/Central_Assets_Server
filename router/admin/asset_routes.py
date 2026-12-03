@@ -1,5 +1,6 @@
 """Admin panel routes for managing central creative assets."""
 
+import asyncio
 import json
 from typing import Any
 from urllib.parse import quote_plus
@@ -22,10 +23,10 @@ from controller.asset_controller import (
     list_assets,
     update_asset,
 )
-from controller.category_controller import in_super_category, list_categories
+from controller.category_controller import in_super_category, list_categories, list_category_options
 from controller.csv_update_controller import apply_csv_column_updates
 from controller.manager_upload_controller import find_frame_block_key, normalize_asset_aliases
-from controller.subcategory_controller import get_subcategory, list_subcategories
+from controller.subcategory_controller import get_subcategory, list_subcategories, list_subcategory_options
 from controller.super_category_controller import list_super_categories
 from database.collections import ASSETS
 from database.models.asset import AssetCreate, AssetUpdate
@@ -155,23 +156,33 @@ async def admin_list_assets(
         effective_sort_order = "asc"
         current_sort = "sequence"
 
-    all_cats = await list_categories(db, page=1, page_size=100)
-    filter_cats = in_super_category(all_cats.get("items", []), superCategoryId)
-    super_cat_ids = [c["id"] for c in filter_cats] if superCategoryId else None
-    data = await list_assets(
-        db,
-        category_id=categoryId,
-        sub_category_id=subCategoryId,
-        search=q,
-        page=page,
-        page_size=effective_page_size,
-        sort_by=effective_sort_by,
-        sort_order=effective_sort_order,
-        asset_type=selected_type,
-        category_ids=super_cat_ids,
+    all_cats, super_categories = await asyncio.gather(
+        list_category_options(db),
+        list_super_categories(db),
     )
-    all_subs = await list_subcategories(
-        db, category_id=categoryId, page=1, page_size=200, category_ids=super_cat_ids
+    filter_cats = in_super_category(all_cats, superCategoryId)
+    super_cat_ids = [c["id"] for c in filter_cats] if superCategoryId else None
+
+    async def _subs_for_map() -> list[dict[str, Any]]:
+        if categoryId:
+            return await list_subcategory_options(db)
+        return []
+
+    data, all_subs, all_subs_for_map = await asyncio.gather(
+        list_assets(
+            db,
+            category_id=categoryId,
+            sub_category_id=subCategoryId,
+            search=q,
+            page=page,
+            page_size=effective_page_size,
+            sort_by=effective_sort_by,
+            sort_order=effective_sort_order,
+            asset_type=selected_type,
+            category_ids=super_cat_ids,
+        ),
+        list_subcategory_options(db, category_id=categoryId, category_ids=super_cat_ids),
+        _subs_for_map(),
     )
 
     toast_message = (
@@ -180,12 +191,11 @@ async def admin_list_assets(
         else None
     )
 
-    category_map = {str(c["id"]): c["name"] for c in all_cats.get("items", [])}
-    if categoryId:
-        all_subs_for_map = await list_subcategories(db, page=1, page_size=500)
-        subcategory_map = {str(s["id"]): s["name"] for s in all_subs_for_map.get("items", [])}
-    else:
-        subcategory_map = {str(s["id"]): s["name"] for s in all_subs.get("items", [])}
+    category_map = {str(c["id"]): c["name"] for c in all_cats}
+    subcategory_map = {
+        str(s["id"]): s["name"]
+        for s in (all_subs_for_map if categoryId else all_subs)
+    }
 
     current_return_url = f"{request.url.path}?{request.url.query}" if request.url.query else request.url.path
     return templates.TemplateResponse(
@@ -196,9 +206,9 @@ async def admin_list_assets(
             "data": data,
             "page_size": effective_page_size,
             "categories": filter_cats,
-            "super_categories": await list_super_categories(db),
+            "super_categories": super_categories,
             "selected_super": superCategoryId or "",
-            "subcategories": all_subs.get("items", []),
+            "subcategories": all_subs,
             "category_map": category_map,
             "subcategory_map": subcategory_map,
             "selected_cat": categoryId or "",

@@ -19,6 +19,7 @@ from database.collections import (
 from database.models.app_instance import AppInstanceCreate, AppInstanceUpdate
 from utils.datetimes import utc_now
 from utils.errors import ConflictError, NotFoundError, ValidationError
+from utils.file_utils import with_content_version
 from utils.ids import to_object_id
 from utils.image_utils import generate_thumbnail
 
@@ -243,7 +244,7 @@ async def upload_instance_icon(
     except Exception:
         pass
 
-    icon_url = app_icon_url(str(oid), "icon.png")
+    icon_url = with_content_version(app_icon_url(str(oid), "icon.png"), file_bytes)
     await db[APP_INSTANCES].update_one(
         {"_id": oid},
         {"$set": {"app_icon": icon_url, "updated_at": utc_now()}},

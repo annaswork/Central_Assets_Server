@@ -8,14 +8,21 @@ Implements the canonical resolution merge:
 Filters out unresolvable items whose central source is deleted.
 """
 
+import asyncio
+import hashlib
+import json
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import urlsplit
 
 from bson import ObjectId
+from fastapi.encoders import jsonable_encoder
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pymongo.errors import OperationFailure
 
+from authorization.encryption import get_media_signature_bucket, sign_media_url
 from config.constants import MAX_APP_PAGE_SIZE
+from config.settings import settings
 from controller.app_instance_controller import get_instance_page_size
 from database.collections import (
     ASSETS,
@@ -27,7 +34,10 @@ from database.collections import (
     SUBCATEGORIES,
     SUPER_CATEGORIES,
 )
+from database.materialized import get_instance_catalog_version, instance_is_materialized
+from utils.asset_types import canonical_asset_type_name
 from utils.ids import to_object_id
+from utils.perf_cache import catalog_response_cache
 from utils.responses import page_response
 
 
@@ -528,6 +538,109 @@ async def _asset_match_filter(
     return match_filter
 
 
+def materialized_asset_sort_tuples(sort: str | None, order: str | None) -> list[tuple[str, int]]:
+    """Index-backed MongoDB sort specification for materialized instance_assets rows."""
+    s_clean = (sort or "").strip().lower()
+    o_clean = (order or "").strip().lower()
+
+    if s_clean in ("name", "by_name", "title"):
+        dir_val = -1 if o_clean == "desc" else 1
+        return [("effective_name", dir_val), ("sequence", 1), ("_id", 1)]
+    if s_clean in ("newest",) or (s_clean in ("created_at", "created") and o_clean == "desc"):
+        return [("effective_created_at", -1), ("effective_name", 1), ("_id", 1)]
+    if s_clean in ("oldest",) or (s_clean in ("created_at", "created") and o_clean == "asc"):
+        return [("effective_created_at", 1), ("effective_name", 1), ("_id", 1)]
+    if s_clean in ("most_viewed", "views"):
+        dir_val = 1 if o_clean == "asc" else -1
+        return [("views", dir_val), ("sequence", 1), ("effective_name", 1), ("_id", 1)]
+    if s_clean in ("most_downloaded", "downloads"):
+        dir_val = 1 if o_clean == "asc" else -1
+        return [("downloads", dir_val), ("sequence", 1), ("effective_name", 1), ("_id", 1)]
+    dir_val = -1 if o_clean == "desc" else 1
+    return [("sequence", dir_val), ("_id", dir_val)]
+
+
+def parse_updated_since(raw: str | None) -> datetime | None:
+    """Parse an ISO-8601 updated_since timestamp for delta sync filtering."""
+    if not raw or not raw.strip():
+        return None
+    clean = raw.strip()
+    if clean.endswith("Z"):
+        clean = clean[:-1] + "+00:00"
+    dt = datetime.fromisoformat(clean)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+async def build_materialized_asset_match(
+    db: AsyncIOMotorDatabase,
+    inst_oid: Any,
+    *,
+    category_id: str | None = None,
+    sub_category_id: str | None = None,
+    only_enabled: bool = False,
+    tag: str | None = None,
+    asset_type: str | None = None,
+    updated_since: datetime | None = None,
+    dead_ids: list[Any] | None = None,
+) -> dict[str, Any]:
+    """Indexed $match filter for materialized instance_assets rows."""
+    match_filter: dict[str, Any] = {
+        "app_instance_id": inst_oid,
+        "deleted_at": None,
+        "central_deleted": {"$ne": True},
+    }
+    if dead_ids is None:
+        dead_ids = await dead_asset_row_ids(db, inst_oid)
+    if dead_ids:
+        match_filter["_id"] = {"$nin": dead_ids}
+    if category_id:
+        c_oid = to_object_id(category_id)
+        cat_doc = await db[INSTANCE_CATEGORIES].find_one(
+            {"app_instance_id": inst_oid, "$or": [{"_id": c_oid}, {"source_id": c_oid}]}
+        )
+        if cat_doc:
+            possible_cat_ids = [cat_doc["_id"]]
+            if cat_doc.get("source_id"):
+                possible_cat_ids.append(cat_doc["source_id"])
+            match_filter["category_id"] = {"$in": possible_cat_ids}
+        else:
+            match_filter["category_id"] = c_oid
+    if sub_category_id:
+        s_oid = to_object_id(sub_category_id)
+        sub_doc = await db[INSTANCE_SUBCATEGORIES].find_one(
+            {"app_instance_id": inst_oid, "$or": [{"_id": s_oid}, {"source_id": s_oid}]}
+        )
+        if sub_doc:
+            possible_sub_ids = [sub_doc["_id"]]
+            if sub_doc.get("source_id"):
+                possible_sub_ids.append(sub_doc["source_id"])
+            match_filter["sub_category_id"] = {"$in": possible_sub_ids}
+        else:
+            match_filter["sub_category_id"] = s_oid
+    if only_enabled:
+        match_filter["effective_is_enabled"] = True
+    if tag and tag.strip():
+        t_clean = tag.strip()
+        match_filter["$or"] = [{"tags": t_clean}, {"overrides.tags": t_clean}]
+    if asset_type and asset_type.strip():
+        canon = canonical_asset_type_name(asset_type)
+        match_filter["asset_types"] = canon if canon else "__nonexistent_asset_type__"
+    if updated_since is not None:
+        match_filter["updated_at"] = {"$gte": updated_since}
+    return match_filter
+
+
+def _apply_compact_projection(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Strip heavy per-asset payload blocks when caller opts into compact=true."""
+    for d in docs:
+        d.pop("more_fields", None)
+        d.pop("moreFields", None)
+        d.pop("overrides", None)
+    return docs
+
+
 async def dead_asset_row_ids(db: AsyncIOMotorDatabase, inst_oid: Any) -> list[Any]:
     """Live instance asset rows whose central asset is soft-deleted (unresolvable).
 
@@ -551,6 +664,7 @@ async def get_resolved_assets(
     order: str | None = None,
     tag: str | None = None,
     asset_ids: list[str] | None = None,
+    compact: bool = False,
 ) -> list[dict[str, Any]]:
     """Retrieve resolved assets for an app instance (only `asset_ids` when given, e.g. one page)."""
     inst_oid = to_object_id(app_instance_id)
@@ -696,6 +810,8 @@ async def get_resolved_assets(
 
     docs = await db[INSTANCE_ASSETS].aggregate(pipeline).to_list(length=None)
     await _attach_instance_parents(db, inst_oid, docs)
+    if compact:
+        _apply_compact_projection(docs)
     return docs
 
 
@@ -798,6 +914,10 @@ async def get_resolved_assets_page(
     tag: str | None = None,
     page: int | None = None,
     page_size: int | None = None,
+    *,
+    updated_since: str | None = None,
+    compact: bool = False,
+    include_total: bool = True,
 ) -> dict[str, Any]:
     """Retrieve one paginated page of resolved assets without running $lookups across all items."""
     safe_page, safe_ps = await _resolve_pagination_args(db, app_instance_id, page, page_size)
@@ -805,18 +925,73 @@ async def get_resolved_assets_page(
     inst_oid = to_object_id(app_instance_id)
     s_clean = (sort or "").strip().lower()
     o_clean = (order or "").strip().lower()
+    since_dt = parse_updated_since(updated_since)
 
+    mat_ready = await instance_is_materialized(db, inst_oid)
+    if mat_ready:
+        match_filter = await build_materialized_asset_match(
+            db,
+            inst_oid,
+            category_id=category_id,
+            sub_category_id=sub_category_id,
+            only_enabled=only_enabled,
+            tag=tag,
+            updated_since=since_dt,
+        )
+        sort_tuples = materialized_asset_sort_tuples(sort, order)
+        fetch_limit = safe_ps + 1 if not include_total else safe_ps
+        cursor = (
+            db[INSTANCE_ASSETS]
+            .find(match_filter, {"_id": 1})
+            .sort(sort_tuples)
+            .skip(skip)
+            .limit(fetch_limit)
+        )
+
+        if include_total:
+            total, rows = await asyncio.gather(
+                db[INSTANCE_ASSETS].count_documents(match_filter),
+                cursor.to_list(length=fetch_limit),
+            )
+            has_next_override = None
+        else:
+            rows = await cursor.to_list(length=fetch_limit)
+            has_next_override = len(rows) > safe_ps
+            rows = rows[:safe_ps]
+            total = -1
+
+        page_ids = [str(r["_id"]) for r in rows]
+        if not page_ids:
+            return page_response([], total, safe_page, safe_ps, has_next_override=has_next_override)
+
+        resolved_docs = await get_resolved_assets(
+            db,
+            app_instance_id=app_instance_id,
+            sort=sort,
+            order=order,
+            asset_ids=page_ids,
+            compact=compact,
+        )
+        by_id = {d["id"]: d for d in resolved_docs}
+        items = [by_id[pid] for pid in page_ids if pid in by_id]
+        return page_response(items, total, safe_page, safe_ps, has_next_override=has_next_override)
+
+    # Legacy fallback path for unbackfilled live instances (100% mid-migration safety)
     if s_clean in ("", "sequence", "order", "custom"):
         dir_val = -1 if o_clean == "desc" else 1
         match_filter = await _asset_match_filter(
             db, inst_oid, category_id, sub_category_id, only_enabled, tag
         )
+        if since_dt is not None:
+            match_filter["updated_at"] = {"$gte": since_dt}
         dead_ids = await dead_asset_row_ids(db, inst_oid)
         if dead_ids:
             match_filter["_id"] = {"$nin": dead_ids}
-        total = await db[INSTANCE_ASSETS].count_documents(match_filter)
-        if total == 0 or skip >= total:
+        total = await db[INSTANCE_ASSETS].count_documents(match_filter) if include_total else -1
+        if include_total and (total == 0 or skip >= total):
             return page_response([], total, safe_page, safe_ps)
+
+        fetch_limit = safe_ps + 1 if not include_total else safe_ps
 
         def _find_page(hint: str | None = None) -> Any:
             cursor = (
@@ -824,17 +999,19 @@ async def get_resolved_assets_page(
                 .find(match_filter, {"_id": 1})
                 .sort([("sequence", dir_val), ("_id", dir_val)])
                 .skip(skip)
-                .limit(safe_ps)
+                .limit(fetch_limit)
             )
-            return (cursor.hint(hint) if hint else cursor).to_list(length=safe_ps)
+            return (cursor.hint(hint) if hint else cursor).to_list(length=fetch_limit)
 
-        if dir_val == 1 and not category_id and not sub_category_id and not only_enabled and not (tag and tag.strip()):
+        if dir_val == 1 and not category_id and not sub_category_id and not only_enabled and not (tag and tag.strip()) and since_dt is None:
             try:
                 rows = await _find_page("idx_instance_asset_live_sequence")
             except OperationFailure:
                 rows = await _find_page()
         else:
             rows = await _find_page()
+        has_next_override = (len(rows) > safe_ps) if not include_total else None
+        rows = rows[:safe_ps]
         page_ids = [str(r["_id"]) for r in rows]
     else:
         indexed = await get_asset_index(
@@ -852,16 +1029,17 @@ async def get_resolved_assets_page(
         if total == 0 or skip >= total:
             return page_response([], total, safe_page, safe_ps)
         page_ids = [d["id"] for d in indexed[skip : skip + safe_ps]]
+        has_next_override = None
 
     if not page_ids:
-        return page_response([], total, safe_page, safe_ps)
+        return page_response([], total, safe_page, safe_ps, has_next_override=has_next_override)
 
     resolved_docs = await get_resolved_assets(
-        db, app_instance_id=app_instance_id, sort=sort, order=order, asset_ids=page_ids
+        db, app_instance_id=app_instance_id, sort=sort, order=order, asset_ids=page_ids, compact=compact
     )
     by_id = {d["id"]: d for d in resolved_docs}
     items = [by_id[pid] for pid in page_ids if pid in by_id]
-    return page_response(items, total, safe_page, safe_ps)
+    return page_response(items, total, safe_page, safe_ps, has_next_override=has_next_override)
 
 
 async def get_resolved_single_asset(
@@ -1102,16 +1280,20 @@ async def get_resolved_single_asset(
 async def get_instance_catalog(
     db: AsyncIOMotorDatabase,
     app_instance_id: str,
+    *,
+    compact: bool = False,
 ) -> dict[str, Any]:
     """Build the complete, resolved, enabled catalog hierarchy ready for client apps.
 
     `categories` keeps its original nested shape; `super_categories` (additive) lists the optional top level,
     each with the ordered `categoryIds` it groups. Categories carry `superCategoryId`.
     """
-    super_categories = await get_resolved_super_categories(db, app_instance_id, only_enabled=True)
-    categories = await get_resolved_categories(db, app_instance_id, only_enabled=True)
-    subcategories = await get_resolved_subcategories(db, app_instance_id, only_enabled=True)
-    assets = await get_resolved_assets(db, app_instance_id, only_enabled=True)
+    super_categories, categories, subcategories, assets = await asyncio.gather(
+        get_resolved_super_categories(db, app_instance_id, only_enabled=True),
+        get_resolved_categories(db, app_instance_id, only_enabled=True),
+        get_resolved_subcategories(db, app_instance_id, only_enabled=True),
+        get_resolved_assets(db, app_instance_id, only_enabled=True, compact=compact),
+    )
 
     # Group assets by subcategory
     assets_by_sub: dict[str, list[dict[str, Any]]] = {}
@@ -1139,3 +1321,91 @@ async def get_instance_catalog(
         "super_categories": super_categories,
         "categories": categories,
     }
+
+
+def decorate_catalog_media_urls(payload: Any, *, media_exp: int | None = None) -> Any:
+    """Optionally attach quantized HMAC signatures and/or CDN base host to `/static/` URLs in API responses."""
+    cdn_base = (settings.CDN_BASE_URL or "").strip().rstrip("/")
+    sign_urls = bool(settings.ENABLE_SIGNED_MEDIA_URLS)
+    if not cdn_base and not sign_urls:
+        return payload
+
+    bucket = media_exp if media_exp is not None else (get_media_signature_bucket() if sign_urls else None)
+
+    def _rewrite_str(val: str) -> str:
+        if "/static/" not in val:
+            return val
+        parts = urlsplit(val)
+        if not parts.path.startswith("/static/"):
+            return val
+        out = sign_media_url(val, exp=bucket) if sign_urls else val
+        if cdn_base and not parts.scheme and not parts.netloc:
+            return f"{cdn_base}{out}"
+        return out
+
+    def _walk(node: Any) -> Any:
+        if isinstance(node, str):
+            return _rewrite_str(node)
+        if isinstance(node, list):
+            return [_walk(item) for item in node]
+        if isinstance(node, dict):
+            return {k: _walk(v) for k, v in node.items()}
+        return node
+
+    return _walk(payload)
+
+
+def make_catalog_etag(version: int, endpoint_key: str, query_key: Any) -> str:
+    """Compute weak ETag from instance catalog_version and query parameters."""
+    digest = hashlib.sha1(f"{endpoint_key}:{query_key!r}".encode("utf-8")).hexdigest()[:10]
+    return f'W/"v{version}-{digest}"'
+
+
+def etag_matches(if_none_match: str | None, etag: str) -> bool:
+    """Return True if an If-None-Match header matches the given weak/strong ETag."""
+    if not if_none_match:
+        return False
+    clean_etag = etag.lstrip("W/").strip()
+    for candidate in if_none_match.split(","):
+        c = candidate.strip()
+        if c == "*" or c == etag or c.lstrip("W/").strip() == clean_etag:
+            return True
+    return False
+
+
+async def get_cached_catalog_payload(
+    db: AsyncIOMotorDatabase,
+    app_instance_id: str,
+    endpoint_key: str,
+    query_key: tuple[Any, ...],
+    builder: Any,
+    *,
+    use_cache: bool = True,
+) -> tuple[Any, str]:
+    """Return (json_serializable_payload, etag) using instance catalog_version cache."""
+    version = await get_instance_catalog_version(db, app_instance_id)
+    effective_key: tuple[Any, ...] = query_key
+    media_exp: int | None = None
+    if settings.ENABLE_SIGNED_MEDIA_URLS:
+        media_exp = get_media_signature_bucket()
+        effective_key = (*effective_key, ("media_exp", media_exp))
+    cdn_base = (settings.CDN_BASE_URL or "").strip().rstrip("/")
+    if cdn_base:
+        effective_key = (*effective_key, ("cdn", cdn_base))
+
+    etag = make_catalog_etag(version, endpoint_key, effective_key)
+    cache_key = (str(app_instance_id), version, endpoint_key, effective_key)
+
+    if use_cache:
+        cached = catalog_response_cache.get(cache_key)
+        if cached is not None:
+            return cached, etag
+
+    raw_data = await builder()
+    encoded = decorate_catalog_media_urls(
+        jsonable_encoder(raw_data, custom_encoder={ObjectId: str}),
+        media_exp=media_exp,
+    )
+    if use_cache:
+        catalog_response_cache.set(cache_key, encoded)
+    return encoded, etag

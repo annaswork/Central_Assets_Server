@@ -15,9 +15,10 @@ def page_response(
     total: int,
     page: int,
     page_size: int,
+    has_next_override: bool | None = None,
 ) -> dict[str, Any]:
     """Builds the canonical paginated list response envelope."""
-    has_next = (page * page_size) < total
+    has_next = has_next_override if has_next_override is not None else ((page * page_size) < total)
     return {
         "items": list(items),
         "total": total,
@@ -27,7 +28,10 @@ def page_response(
     }
 
 
-def instance_paginated_response(page_data: dict[str, Any]) -> JSONResponse:
+def instance_paginated_response(
+    page_data: dict[str, Any],
+    extra_headers: dict[str, str] | None = None,
+) -> JSONResponse:
     """Return the paginated items array with X-* pagination metadata headers."""
     items = page_data.get("items", [])
     total = int(page_data.get("total", 0))
@@ -41,6 +45,8 @@ def instance_paginated_response(page_data: dict[str, Any]) -> JSONResponse:
         "X-Page-Size": str(page_size),
         "X-Has-Next": "true" if has_next else "false",
     }
+    if extra_headers:
+        headers.update(extra_headers)
     return JSONResponse(
         content=jsonable_encoder(items, custom_encoder={ObjectId: str}),
         headers=headers,

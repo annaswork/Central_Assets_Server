@@ -21,6 +21,10 @@ from database.collections import (
     SUBCATEGORIES,
     SUPER_CATEGORIES,
 )
+from database.materialized import (
+    bump_instance_catalog_version,
+    compute_instance_asset_materialized,
+)
 from database.repository import InstanceRepository, instance_collection
 from utils.datetimes import utc_now
 from utils.errors import ConflictError, NotFoundError, ValidationError
@@ -41,7 +45,11 @@ def _restore_op(now: Any, **extra: Any) -> dict[str, Any]:
 
 
 async def _ensure_link(
-    db: AsyncIOMotorDatabase, coll: str, key: dict[str, Any], now: Any
+    db: AsyncIOMotorDatabase,
+    coll: str,
+    key: dict[str, Any],
+    now: Any,
+    central_doc: dict[str, Any] | None = None,
 ) -> tuple[Any, str]:
     """Find-or-create the instance reference identified by `key` (scope fields + source_id).
 
@@ -49,10 +57,21 @@ async def _ensure_link(
     New docs get the next sequence within their scope (key minus source_id).
     """
     existing = await instance_collection(db, coll).find_one(key)
+    mat_extra: dict[str, Any] = {}
+    if coll == INSTANCE_ASSETS:
+        if central_doc is None and key.get("source_id") is not None:
+            central_doc = await db[ASSETS].find_one({"_id": key["source_id"]})
+        if existing:
+            mat_extra = compute_instance_asset_materialized(
+                central_doc, {**existing, "is_enabled": True}
+            )
+
     if existing:
         if existing.get("deleted_at") is None:
             return existing["_id"], "present"
-        await instance_collection(db, coll).update_one({"_id": existing["_id"]}, _restore_op(now))
+        await instance_collection(db, coll).update_one(
+            {"_id": existing["_id"]}, _restore_op(now, **mat_extra)
+        )
         return existing["_id"], "restored"
 
     scope = {k: v for k, v in key.items() if k != "source_id"}
@@ -67,12 +86,21 @@ async def _ensure_link(
         "updated_at": now,
         "deleted_at": None,
     }
+    if coll == INSTANCE_ASSETS:
+        doc.update(compute_instance_asset_materialized(central_doc, doc))
     try:
         return await InstanceRepository(db, coll).insert_one(doc), "inserted"
     except DuplicateKeyError:
         # Lost a race with a concurrent import: revive the winner's doc
         dup = await instance_collection(db, coll).find_one(key)
-        await instance_collection(db, coll).update_one({"_id": dup["_id"]}, _restore_op(now))
+        restore_extra = (
+            compute_instance_asset_materialized(central_doc, {**dup, "is_enabled": True})
+            if (coll == INSTANCE_ASSETS and dup)
+            else {}
+        )
+        await instance_collection(db, coll).update_one(
+            {"_id": dup["_id"]}, _restore_op(now, **restore_extra)
+        )
         return dup["_id"], "present"
 
 
@@ -328,6 +356,7 @@ async def add_references(
     for aid in asset_ids or []:
         await _import_asset(db, inst_oid, to_object_id(aid), target_category_id, target_sub_category_id, counts, now)
 
+    await bump_instance_catalog_version(db, inst_oid)
     return {"success": True, **counts}
 
 
@@ -514,6 +543,12 @@ async def copy_references_from_instance(
     )
 
     assets_copied = 0
+    copy_src_ids = list({sa["source_id"] for sa in source_assets if sa.get("source_id") is not None})
+    central_copy_map = {}
+    if copy_src_ids:
+        central_docs = await db[ASSETS].find({"_id": {"$in": copy_src_ids}}).to_list(length=len(copy_src_ids))
+        central_copy_map = {c["_id"]: c for c in central_docs}
+
     for sa in source_assets:
         exists = await db[INSTANCE_ASSETS].find_one(
             {
@@ -523,8 +558,11 @@ async def copy_references_from_instance(
                 "source_id": sa["source_id"],
             }
         )
+        c_doc = central_copy_map.get(sa.get("source_id"))
         if exists:
             if exists.get("deleted_at") is not None:
+                restored_doc = {**exists, "is_enabled": sa.get("is_enabled", True)}
+                mat = compute_instance_asset_materialized(c_doc, restored_doc)
                 await db[INSTANCE_ASSETS].update_one(
                     {"_id": exists["_id"]},
                     {
@@ -534,35 +572,37 @@ async def copy_references_from_instance(
                             "category_id": sa["category_id"],
                             "sub_category_id": sa["sub_category_id"],
                             "updated_at": now,
+                            **mat,
                         }
                     },
                 )
                 assets_copied += 1
         else:
+            new_doc = {
+                "app_instance_id": target_oid,
+                "source_id": sa["source_id"],
+                "category_id": sa["category_id"],
+                "sub_category_id": sa["sub_category_id"],
+                "is_enabled": sa.get("is_enabled", True),
+                "is_premium": sa.get("is_premium", False),
+                "is_rewarded": sa.get("is_rewarded", False),
+                "rewarded_credits": sa.get("rewarded_credits", 5),
+                "sequence": sa.get("sequence", 1),
+                "views": 0,
+                "downloads": 0,
+                "overrides": sa.get("overrides", {}) if include_overrides else {},
+                "created_at": now,
+                "updated_at": now,
+                "deleted_at": None,
+            }
+            new_doc.update(compute_instance_asset_materialized(c_doc, new_doc))
             try:
-                await db[INSTANCE_ASSETS].insert_one(
-                    {
-                        "app_instance_id": target_oid,
-                        "source_id": sa["source_id"],
-                        "category_id": sa["category_id"],
-                        "sub_category_id": sa["sub_category_id"],
-                        "is_enabled": sa.get("is_enabled", True),
-                        "is_premium": sa.get("is_premium", False),
-                        "is_rewarded": sa.get("is_rewarded", False),
-                        "rewarded_credits": sa.get("rewarded_credits", 5),
-                        "sequence": sa.get("sequence", 1),
-                        "views": 0,
-                        "downloads": 0,
-                        "overrides": sa.get("overrides", {}) if include_overrides else {},
-                        "created_at": now,
-                        "updated_at": now,
-                        "deleted_at": None,
-                    }
-                )
+                await db[INSTANCE_ASSETS].insert_one(new_doc)
                 assets_copied += 1
             except DuplicateKeyError:
                 pass
 
+    await bump_instance_catalog_version(db, target_oid)
     return {
         "success": True,
         "copied_categories": cats_copied,
@@ -600,6 +640,7 @@ async def remove_reference(
             for key in ("removed_categories", "removed_subcategories", "removed_assets"):
                 totals[key] += res.get(key, 0)
         await instance_collection(db, INSTANCE_SUPER_CATEGORIES).delete_one({"_id": sup["_id"]})
+        await bump_instance_catalog_version(db, inst_oid)
         return {"success": True, **totals}
 
     if item_type == "asset":
@@ -611,6 +652,7 @@ async def remove_reference(
         )
         if res.deleted_count == 0:
             raise NotFoundError("Instance asset reference not found")
+        await bump_instance_catalog_version(db, inst_oid)
         return {"success": True, "removed_assets": 1}
 
     elif item_type == "subcategory":
@@ -632,6 +674,7 @@ async def remove_reference(
         # Remove subcategory reference and all child asset references in this app permanently
         await db[INSTANCE_SUBCATEGORIES].delete_one({"_id": sub_ref["_id"]})
         asset_res = await db[INSTANCE_ASSETS].delete_many({"app_instance_id": inst_oid, "$or": owned})
+        await bump_instance_catalog_version(db, inst_oid)
         return {
             "success": True,
             "removed_subcategories": 1,
@@ -664,6 +707,7 @@ async def remove_reference(
         asset_res = await db[INSTANCE_ASSETS].delete_many(
             {"app_instance_id": inst_oid, "category_id": {"$in": cat_ids}}
         )
+        await bump_instance_catalog_version(db, inst_oid)
         return {
             "success": True,
             "removed_categories": 1,

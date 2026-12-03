@@ -1,3 +1,5 @@
+import asyncio
+
 from fastapi import APIRouter, Depends, Form, Query, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
@@ -272,27 +274,29 @@ async def admin_instance_content_view(
     if not session:
         return RedirectResponse(url="/admin/login", status_code=303)
 
-    instance = await get_app_instance(db, instance_id=id)
     search_query = (q or search or "").strip()
-    ctx = await build_instance_content(
-        db,
-        id,
-        category_id=categoryId,
-        sub_category_id=subCategoryId,
-        sort=sort,
-        asset_type=type,
-        search_query=search_query,
-        folder_cat=folder_cat,
-        folder_sort=folder_sort,
-        folder_search=folder_search,
-        folder_super=folder_super,
-        super_category_id=superCategoryId,
-        page=page,
-        page_size=page_size,
-        folder_page=folder_page,
-        folder_page_size=folder_page_size,
+    instance, ctx, unresolved = await asyncio.gather(
+        get_app_instance(db, instance_id=id),
+        build_instance_content(
+            db,
+            id,
+            category_id=categoryId,
+            sub_category_id=subCategoryId,
+            sort=sort,
+            asset_type=type,
+            search_query=search_query,
+            folder_cat=folder_cat,
+            folder_sort=folder_sort,
+            folder_search=folder_search,
+            folder_super=folder_super,
+            super_category_id=superCategoryId,
+            page=page,
+            page_size=page_size,
+            folder_page=folder_page,
+            folder_page_size=folder_page_size,
+        ),
+        get_unresolved_references(db, app_instance_id=id),
     )
-    unresolved = await get_unresolved_references(db, app_instance_id=id)
 
     explicit_tab = tab or request.query_params.get("active_section")
     active_tab_selection = resolve_content_active_tab(

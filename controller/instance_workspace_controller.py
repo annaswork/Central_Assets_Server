@@ -3,6 +3,7 @@
 Routers only handle auth/access checks and template/JSON rendering; everything else lives here.
 """
 
+import asyncio
 import re
 from collections import defaultdict
 from typing import Any
@@ -16,12 +17,14 @@ from controller.app_instance_controller import get_instance_page_size
 from controller.asset_controller import asset_has_type, list_assets
 from controller.catalog_controller import (
     _asset_match_filter,
+    build_materialized_asset_match,
     dead_asset_row_ids,
     get_asset_index,
     get_resolved_assets,
     get_resolved_categories,
     get_resolved_subcategories,
     get_resolved_super_categories,
+    materialized_asset_sort_tuples,
 )
 from controller.category_controller import list_categories
 from controller.reference_controller import link_super_category
@@ -36,6 +39,7 @@ from database.collections import (
     INSTANCE_SUPER_CATEGORIES,
     SUBCATEGORIES,
 )
+from database.materialized import bump_instance_catalog_version, instance_is_materialized
 from database.repository import instance_collection
 from utils.datetimes import utc_now
 from utils.errors import ValidationError
@@ -103,37 +107,55 @@ async def build_instance_content(
 ) -> dict[str, Any]:
     """Resolve folders, live counts, and filtered assets for the instance content page."""
     inst_oid = to_object_id(instance_id)
-    default_ps = (
-        await get_instance_page_size(db, instance_id)
-        if (page_size is None or folder_page_size is None)
-        else ASSET_PAGE_SIZES[0]
+    live = {"app_instance_id": inst_oid, "deleted_at": None}
+
+    async def _default_ps() -> int:
+        if page_size is None or folder_page_size is None:
+            return await get_instance_page_size(db, instance_id)
+        return ASSET_PAGE_SIZES[0]
+
+    (
+        default_ps,
+        categories,
+        all_subcategories,
+        super_categories,
+        central_supers,
+        linked_super_raw,
+        raw_cat_subs,
+        mat_ready,
+        dead_ids,
+    ) = await asyncio.gather(
+        _default_ps(),
+        get_resolved_categories(db, app_instance_id=instance_id),
+        get_resolved_subcategories(db, app_instance_id=instance_id),
+        get_resolved_super_categories(db, app_instance_id=instance_id),
+        list_super_categories(db),
+        db[INSTANCE_SUPER_CATEGORIES].distinct("source_id", live),
+        _group_counts(db, INSTANCE_SUBCATEGORIES, live, "category_id"),
+        instance_is_materialized(db, inst_oid),
+        dead_asset_row_ids(db, inst_oid),
     )
+
     resolved_page_size = max(1, min(int(page_size if page_size is not None else default_ps), MAX_APP_PAGE_SIZE))
     resolved_folder_page_size = max(
         1, min(int(folder_page_size if folder_page_size is not None else default_ps), MAX_APP_PAGE_SIZE)
     )
-    categories = await get_resolved_categories(db, app_instance_id=instance_id)
-    all_subcategories = await get_resolved_subcategories(db, app_instance_id=instance_id)
     s_order = sort or "sequence"
-
     clean_type = (asset_type or "").strip().lower()
-    # Type and text search read resolved fields (more_fields, names, tags), so those views resolve every asset.
-    # Default view (sequence order) pages straight off an index; other sorts use a light pass over ids.
-    # Either way only the page actually shown is fully resolved.
     needs_payload = bool(clean_type or search_query)
-    indexed_page = not needs_payload and s_order == "sequence"
+    indexed_page = (not needs_payload and s_order == "sequence") or mat_ready
 
     cat_sub_counts: dict[str, int] = defaultdict(int)
     for s in all_subcategories:
         if s.get("categoryId"):
             cat_sub_counts[str(s["categoryId"])] += 1
 
-    live = {"app_instance_id": inst_oid, "deleted_at": None}
-    # Asset badges are counted in MongoDB; rows store instance folder ids, so stored counts are the live ones.
-    # ponytail: still one $group pass over the app's assets; keep per-folder counters if apps reach millions.
-    dead_ids = await dead_asset_row_ids(db, inst_oid)
-    live_assets = {**live, "_id": {"$nin": dead_ids}} if dead_ids else live
-    raw_cat_subs = await _group_counts(db, INSTANCE_SUBCATEGORIES, live, "category_id")
+    live_assets: dict[str, Any] = {**live}
+    if mat_ready:
+        live_assets["central_deleted"] = {"$ne": True}
+    if dead_ids:
+        live_assets["_id"] = {"$nin": dead_ids}
+
     raw_cat_assets: dict[str, int] = defaultdict(int)
     raw_sub_assets: dict[str, int] = defaultdict(int)
     group = {"$group": {"_id": {"c": "$category_id", "s": "$sub_category_id"}, "n": {"$sum": 1}}}
@@ -207,35 +229,88 @@ async def build_instance_content(
     page_size = resolved_page_size
 
     if indexed_page:
-        match = await _asset_match_filter(db, inst_oid, category_id, sub_category_id)
-        if dead_ids:
-            match["_id"] = {"$nin": dead_ids}
-        if super_category_id:
-            # Folder ids may be stored as ObjectId or str
-            keys = [k for v in super_cat_ids for k in (v, to_object_id(v))]
-            match = {"$and": [match, {"category_id": {"$in": keys}}]}
-        total_assets = await db[INSTANCE_ASSETS].count_documents(match)
-        page = max(1, min(page, (total_assets + page_size - 1) // page_size or 1))
-        asset_offset = (page - 1) * page_size
-        def page_rows(hint: str | None = None) -> Any:
-            cursor = db[INSTANCE_ASSETS].find(match, {"_id": 1}).sort([("sequence", 1), ("_id", 1)])
-            return (cursor.hint(hint) if hint else cursor).skip(asset_offset).limit(page_size).to_list(length=None)
+        if mat_ready:
+            match = await build_materialized_asset_match(
+                db,
+                inst_oid,
+                category_id=category_id,
+                sub_category_id=sub_category_id,
+                asset_type=clean_type or None,
+                dead_ids=dead_ids,
+            )
+            extra_clauses: list[dict[str, Any]] = []
+            if super_category_id:
+                keys = [k for v in super_cat_ids for k in (v, to_object_id(v))]
+                extra_clauses.append({"category_id": {"$in": keys}})
+            if search_query:
+                sq_pat = {"$regex": re.escape(search_query), "$options": "i"}
+                matching_cat_keys: list[Any] = []
+                for c in categories:
+                    if search_query.lower() in (c.get("name") or "").lower():
+                        for v in (c.get("id"), c.get("sourceId")):
+                            if v:
+                                matching_cat_keys.extend((str(v), to_object_id(str(v))))
+                matching_sub_keys: list[Any] = []
+                for s in all_subcategories:
+                    if search_query.lower() in (s.get("name") or "").lower():
+                        for v in (s.get("id"), s.get("sourceId")):
+                            if v:
+                                matching_sub_keys.extend((str(v), to_object_id(str(v))))
+                search_or: list[dict[str, Any]] = [
+                    {"effective_name": sq_pat},
+                    {"effective_tags": sq_pat},
+                ]
+                if matching_cat_keys:
+                    search_or.append({"category_id": {"$in": matching_cat_keys}})
+                if matching_sub_keys:
+                    search_or.append({"sub_category_id": {"$in": matching_sub_keys}})
+                extra_clauses.append({"$or": search_or})
+            if extra_clauses:
+                match = {"$and": [match, *extra_clauses]}
 
-        if category_id or sub_category_id or super_category_id:
-            rows = await page_rows()
+            sort_tuples = materialized_asset_sort_tuples(s_order, None)
+            total_assets = await db[INSTANCE_ASSETS].count_documents(match)
+            page = max(1, min(page, (total_assets + page_size - 1) // page_size or 1))
+            asset_offset = (page - 1) * page_size
+            rows = (
+                await db[INSTANCE_ASSETS]
+                .find(match, {"_id": 1})
+                .sort(sort_tuples)
+                .skip(asset_offset)
+                .limit(page_size)
+                .to_list(length=page_size)
+            )
+            assets = [{"id": str(r["_id"])} for r in rows]
         else:
-            try:
-                # The planner otherwise often picks an in-memory sort here (10x slower on deep pages)
-                rows = await page_rows("idx_instance_asset_live_sequence")
-            except OperationFailure:  # index missing (create_indexes failed at startup): slower, still right
+            match = await _asset_match_filter(db, inst_oid, category_id, sub_category_id)
+            if dead_ids:
+                match["_id"] = {"$nin": dead_ids}
+            if super_category_id:
+                # Folder ids may be stored as ObjectId or str
+                keys = [k for v in super_cat_ids for k in (v, to_object_id(v))]
+                match = {"$and": [match, {"category_id": {"$in": keys}}]}
+            total_assets = await db[INSTANCE_ASSETS].count_documents(match)
+            page = max(1, min(page, (total_assets + page_size - 1) // page_size or 1))
+            asset_offset = (page - 1) * page_size
+            def page_rows(hint: str | None = None) -> Any:
+                cursor = db[INSTANCE_ASSETS].find(match, {"_id": 1}).sort([("sequence", 1), ("_id", 1)])
+                return (cursor.hint(hint) if hint else cursor).skip(asset_offset).limit(page_size).to_list(length=None)
+
+            if category_id or sub_category_id or super_category_id:
                 rows = await page_rows()
-        assets = [{"id": str(r["_id"])} for r in rows]
+            else:
+                try:
+                    # The planner otherwise often picks an in-memory sort here (10x slower on deep pages)
+                    rows = await page_rows("idx_instance_asset_live_sequence")
+                except OperationFailure:  # index missing (create_indexes failed at startup): slower, still right
+                    rows = await page_rows()
+            assets = [{"id": str(r["_id"])} for r in rows]
     else:
         list_assets_fn = get_resolved_assets if needs_payload else get_asset_index
         assets = await list_assets_fn(
             db, app_instance_id=instance_id, category_id=category_id, sub_category_id=sub_category_id, sort=s_order
         )
-    if clean_type:
+    if clean_type and not (indexed_page and mat_ready):
         assets = [
             a for a in assets
             if asset_has_type(a.get("more_fields") or a.get("moreFields"), clean_type, a.get("thumbnail_url"))
@@ -259,7 +334,7 @@ async def build_instance_content(
                 a["subcategory_name"] = sub_map.get(s_id) or a.get("subcategory_name") or "—"
             a["subCategoryName"] = a["subcategory_name"]
 
-    if search_query:
+    if search_query and not (indexed_page and mat_ready):
         fill_names(assets)
         sq = search_query.lower()
         assets = [
@@ -275,28 +350,24 @@ async def build_instance_content(
         page = max(1, min(page, (total_assets + page_size - 1) // page_size or 1))
         asset_offset = (page - 1) * page_size
         assets = assets[asset_offset : asset_offset + page_size]
-    if not needs_payload:
+    if not needs_payload or (indexed_page and mat_ready):
         page_ids = [a["id"] for a in assets]
-        by_id = {
-            a["id"]: a
-            for a in await get_resolved_assets(db, app_instance_id=instance_id, sort=s_order, asset_ids=page_ids)
-        }
-        assets = [by_id[i] for i in page_ids if i in by_id]
+        if page_ids:
+            by_id = {
+                a["id"]: a
+                for a in await get_resolved_assets(db, app_instance_id=instance_id, sort=s_order, asset_ids=page_ids)
+            }
+            assets = [by_id[i] for i in page_ids if i in by_id]
+        else:
+            assets = []
     fill_names(assets)
 
     # Super categories (optional top level) with live category counts and names on each category
-    super_categories = await get_resolved_super_categories(db, app_instance_id=instance_id)
     super_names = {sc["id"]: sc["name"] for sc in super_categories}
-    linked_central_ids = {
-        str(i)
-        for i in await db[INSTANCE_SUPER_CATEGORIES].distinct(
-            "source_id", {"app_instance_id": inst_oid, "deleted_at": None}
-        )
-        if i
-    }
+    linked_central_ids = {str(i) for i in linked_super_raw if i}
     # Central super categories not in this app yet: picking one on a category links it in
     available_super_categories = [
-        sc for sc in await list_super_categories(db) if sc["id"] not in linked_central_ids
+        sc for sc in central_supers if sc["id"] not in linked_central_ids
     ]
     for c in categories:
         c["super_category_name"] = super_names.get(c.get("superCategoryId") or "")
@@ -348,11 +419,31 @@ async def build_instance_content(
     folder_offset = (f_page - 1) * resolved_folder_page_size
     paged_categories = displayed_categories[folder_offset : folder_offset + resolved_folder_page_size]
 
+    subs_by_cat_alias: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for sub in all_subcategories:
+        for k in (sub.get("canonicalCategoryId"), sub.get("categoryId")):
+            if k:
+                subs_by_cat_alias[str(k)].append(sub)
+    subcategories_by_cat: dict[str, list[dict[str, Any]]] = {}
+    for cat in paged_categories:
+        seen_sub_ids: set[str] = set()
+        grouped: list[dict[str, Any]] = []
+        for alias in (cat.get("id"), cat.get("sourceId")):
+            if not alias:
+                continue
+            for sub in subs_by_cat_alias.get(str(alias), []):
+                sid = str(sub.get("id") or "")
+                if sid not in seen_sub_ids:
+                    seen_sub_ids.add(sid)
+                    grouped.append(sub)
+        subcategories_by_cat[str(cat["id"])] = grouped
+
     return {
         "categories": paged_categories,
         "all_categories": categories,
         "subcategories": filtered_subcategories,
         "all_subcategories": all_subcategories,
+        "subcategories_by_cat": subcategories_by_cat,
         "assets": assets,
         "selected_cat": selected_cat_val,
         "selected_subcat": selected_subcat_val,
@@ -650,6 +741,7 @@ async def set_instance_tag_list(db: AsyncIOMotorDatabase, app_instance_id: str, 
     await db[APP_INSTANCES].update_one(
         {"_id": to_object_id(app_instance_id)}, {"$set": {"tag_list": tags, "updated_at": utc_now()}}
     )
+    await bump_instance_catalog_version(db, app_instance_id)
     return tags
 
 
@@ -803,6 +895,7 @@ async def create_instance_folder(db: AsyncIOMotorDatabase, instance_id: str, dat
     else:
         raise ValidationError(f"Unknown folder type: {folder_type}")
 
+    await bump_instance_catalog_version(db, inst_oid)
     return {"success": True, "folder_type": folder_type, "id": str(oid), "name": name}
 
 
@@ -845,6 +938,7 @@ async def set_category_super_category(
         raise ValidationError("This category is already in that super category") from err
     if not res.matched_count:
         raise ValidationError("Category not found in this app instance")
+    await bump_instance_catalog_version(db, inst_oid)
     return {"success": True, "category_id": category_id, "super_category_id": str(sup_id) if sup_id else None}
 
 

@@ -1,3 +1,4 @@
+import asyncio
 from urllib.parse import quote_plus
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
@@ -7,7 +8,8 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from authorization.admin_session import get_current_admin_session
 from config.paths import TEMPLATES_DIR
-from controller.category_controller import get_category, in_super_category, list_categories
+from controller.base_controller import group_counts_by_ids
+from controller.category_controller import get_category, in_super_category, list_categories, list_category_options
 from controller.csv_update_controller import apply_csv_column_updates
 from controller.media_controller import handle_upload, process_subcategory_media_upload
 from controller.super_category_controller import list_super_categories
@@ -76,8 +78,11 @@ async def admin_list_subcategories(
         sort_order = "asc"
         current_sort = "sequence"
 
-    all_cats = await list_categories(db, page=1, page_size=100)
-    filter_cats = in_super_category(all_cats.get("items", []), superCategoryId)
+    all_cats, super_categories = await asyncio.gather(
+        list_category_options(db),
+        list_super_categories(db),
+    )
+    filter_cats = in_super_category(all_cats, superCategoryId)
     data = await list_subcategories(
         db,
         category_id=categoryId,
@@ -89,28 +94,19 @@ async def admin_list_subcategories(
         category_ids=[c["id"] for c in filter_cats] if superCategoryId else None,
     )
 
-    # Attach live asset count to each subcategory for critical warning checks
-    for item in data.get("items", []):
-        try:
-            sub_oid = to_object_id(item["id"])
-            cnt = await db[ASSETS].count_documents(
-                {
-                    "$or": [
-                        {"sub_category_id": sub_oid},
-                        {"sub_category_id": str(item["id"])},
-                        {"subCategoryId": sub_oid},
-                        {"subCategoryId": str(item["id"])},
-                        {"subcategory_id": sub_oid},
-                        {"subcategory_id": str(item["id"])},
-                    ],
-                    "deleted_at": {"$in": [None, False]},
-                }
-            )
-            item["asset_count"] = cnt
-            item["assets_count"] = cnt
-        except Exception:
-            item["asset_count"] = 0
-            item["assets_count"] = 0
+    items = data.get("items", [])
+    sub_counts = await group_counts_by_ids(
+        db,
+        ASSETS,
+        "sub_category_id",
+        [item["id"] for item in items if item.get("id")],
+        extra_fields=["subCategoryId", "subcategory_id"],
+        deleted_values=[None, False],
+    )
+    for item in items:
+        cnt = sub_counts.get(str(item["id"]), 0)
+        item["asset_count"] = cnt
+        item["assets_count"] = cnt
 
     toast_message = (
         f"Subcategory '{name}' and associated assets were deleted." if deleted and name else None
@@ -124,7 +120,7 @@ async def admin_list_subcategories(
             "session": session,
             "data": data,
             "categories": filter_cats,
-            "super_categories": await list_super_categories(db),
+            "super_categories": super_categories,
             "selected_super": superCategoryId or "",
             "selected_category_id": categoryId or "",
             "search": search or "",

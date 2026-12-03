@@ -1253,9 +1253,41 @@ It contains per-instance customizations applied by the admin (e.g., a different 
 │  GET  /assets             → List assets (?categoryId=&sort=...)    │
 │  GET  /assets/{assetId}   → Single asset detail                    │
 │  POST /assets/{id}/track  → Track view/download {"event":"view"}   │
+│  POST /track/batch        → Opt-in batch view/download tracking    │
 │                                                                     │
 │  Scopes needed: categories:read, assets:read                       │
 │  Rate limit: check Retry-After on 429                              │
 │                                                                     │
 └─────────────────────────────────────────────────────────────────────┘
 ```
+
+---
+
+## Performance & Opt-In Sync Features (Backward-Compatible)
+
+Existing endpoints keep their exact default response structure for live apps. Newer app releases can opt in to these features for lower latency and bandwidth:
+
+1. **HTTP Conditional Caching (`ETag` / `304 Not Modified`):**
+   - `GET /catalog`, `/super-categories`, `/categories`, `/subcategories`, and `/assets` return `ETag` and `Cache-Control: private, no-cache`.
+   - Enable OkHttp disk cache (or store the `ETag` header and send `If-None-Match: <etag>`). When the app's catalog has not changed, the server returns `304 Not Modified` with an empty body.
+2. **Compact List Mode (`?compact=true`):**
+   - Available on `GET /catalog?compact=true` and `GET /assets?compact=true`.
+   - Omits heavy `more_fields` / `moreFields` / `overrides` blocks during browsing, reducing payload size significantly. Fetch full `more_fields` on demand via `GET /assets/{assetId}` when the user opens an asset.
+3. **Incremental Delta Sync (`?updated_since=<ISO-8601>`) & Fast Infinite Scroll (`?include_total=false`):**
+   - Available on `GET /assets`.
+   - `updated_since` returns only items updated at or after that timestamp; `include_total=false` skips exact total counting (`X-Total-Count` becomes `-1`, while `X-Has-Next` stays accurate).
+4. **Batch View/Download Tracking (`POST /api/v1/instance/{instanceId}/track/batch`):**
+   - Send up to 200 queued events in one request:
+     ```json
+     {
+       "events": [
+         {"assetId": "6650...", "event": "view", "count": 3},
+         {"assetId": "6651...", "event": "download", "count": 1}
+       ]
+     }
+     ```
+   - Requires `assets:read` scope and returns `{"processed": ..., "matched": ..., "views_added": ..., "downloads_added": ...}`.
+5. **Immutable Media & CDN Edge Caching (`?v=` and Optional Signed CDN URLs):**
+   - Uploaded and generated `/static/...` URLs carry a content-hash query token (`?v=<sha256[:12]>`). Treat the full returned URL string (including `?v=...` and any `?exp=&sig=`) as the cache key in Coil / Glide / SDWebImage — when an asset image is replaced, `?v=` changes automatically so caches fetch the new image immediately without needing manual cache invalidation.
+   - Public static files (`/static/thumbnail_default.png`, `/static/app_data/*`, `/static/profiles/*`) and versioned `/static/...` responses emit long-lived `Cache-Control: ... max-age=31536000, immutable` headers alongside `ETag`, allowing instant local/disk cache hits on repeat opens.
+   - When the server configures `CDN_BASE_URL` and/or `ENABLE_SIGNED_MEDIA_URLS=true`, catalog responses return full CDN-fronted or stateless HMAC-signed media URLs (`?v=...&exp=...&sig=...`) that are cached at CDN edge PoPs (`Cache-Control: public, max-age=..., s-maxage=..., immutable`) with zero `X-API-Key` requirement on the CDN fetch itself, while legacy `X-API-Key` / `?api_key=` fetches against origin `/static/...` continue working unchanged.

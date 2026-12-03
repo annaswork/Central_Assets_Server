@@ -3,9 +3,11 @@
 from typing import Any
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
+from pymongo import UpdateOne
 
 from controller.base_controller import serialize_mongo_doc
 from database.collections import ASSETS, CATEGORIES, SUBCATEGORIES
+from database.materialized import bump_all_instance_catalog_versions
 from utils.datetimes import utc_now
 from utils.errors import ValidationError
 from utils.ids import to_object_id
@@ -90,15 +92,21 @@ async def reorder_central_items(
     reorder_pairs = generate_sequence_reordering(ordered_ids)
     now = utc_now()
 
+    ops = []
     for item_id, seq in reorder_pairs:
         try:
             oid = to_object_id(item_id)
-            await db[col_name].update_one(
-                {"_id": oid, "deleted_at": None},
-                {"$set": {"sequence": seq, "updated_at": now}},
+            ops.append(
+                UpdateOne(
+                    {"_id": oid, "deleted_at": None},
+                    {"$set": {"sequence": seq, "updated_at": now}},
+                )
             )
         except Exception:
             pass
+    if ops:
+        await db[col_name].bulk_write(ops, ordered=False)
+        await bump_all_instance_catalog_versions(db)
 
     return {
         "success": True,

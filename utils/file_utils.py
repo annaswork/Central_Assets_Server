@@ -4,11 +4,27 @@ import hashlib
 import json
 import re
 from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 
 def compute_sha256(content: bytes) -> str:
     """Compute SHA-256 hex digest of file contents for deduplication."""
     return hashlib.sha256(content).hexdigest()
+
+
+def with_content_version(url: str, content_or_hash: bytes | str) -> str:
+    """Append or update `?v=<sha256[:12]>` on local `/static/` URLs without modifying disk paths."""
+    if not url:
+        return url
+    parts = urlsplit(url)
+    if not parts.path.startswith("/static/"):
+        return url
+    digest = compute_sha256(content_or_hash)[:12] if isinstance(content_or_hash, bytes) else str(content_or_hash).strip()[:12]
+    if not digest:
+        return url
+    query_items = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != "v"]
+    query_items.append(("v", digest))
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query_items), parts.fragment))
 
 
 def sanitize_filename(filename: str) -> str:

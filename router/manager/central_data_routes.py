@@ -1,5 +1,8 @@
 """Manager portal central library read-only browsing routes."""
 
+import asyncio
+from typing import Any
+
 from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import RedirectResponse
 from fastapi.templating import Jinja2Templates
@@ -8,9 +11,10 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 from authorization.manager_session import get_current_manager_session
 from config.paths import TEMPLATES_DIR
 from controller.asset_controller import list_assets
-from controller.category_controller import in_super_category, list_categories
+from controller.base_controller import group_counts_by_ids
+from controller.category_controller import in_super_category, list_categories, list_category_options
 from controller.manager_controller import get_manager_by_id, verify_manager_central_data_access
-from controller.subcategory_controller import get_subcategory, list_subcategories
+from controller.subcategory_controller import get_subcategory, list_subcategories, list_subcategory_options
 from controller.super_category_controller import list_super_categories
 from database.collections import ASSETS, SUBCATEGORIES
 from router.deps import get_db, manager_central_restricted_response
@@ -52,8 +56,6 @@ async def manager_categories(
     effective_page_size = pageSize or limit or page_size or 20
     effective_page_size = max(1, min(effective_page_size, 500))
 
-    manager = await get_manager_by_id(db, session["user_id"])
-
     s_clean = (sort or "sequence").lower()
     o_clean = (order or "asc").lower()
     if s_clean in ("sequence", "order", "custom"):
@@ -73,27 +75,31 @@ async def manager_categories(
         sort_order = "asc"
         current_sort = "sequence"
 
-    categories_page = await list_categories(
-        db, page=page, page_size=effective_page_size, search=search, sort_by=sort_by, sort_order=sort_order,
-        super_category_id=superCategoryId or None,
+    manager, categories_page, super_categories = await asyncio.gather(
+        get_manager_by_id(db, session["user_id"]),
+        list_categories(
+            db,
+            page=page,
+            page_size=effective_page_size,
+            search=search,
+            sort_by=sort_by,
+            sort_order=sort_order,
+            super_category_id=superCategoryId or None,
+        ),
+        list_super_categories(db),
     )
 
     items = categories_page.get("items", [])
+    cat_ids = [item["id"] for item in items if item.get("id")]
+    sub_counts, asset_counts = await asyncio.gather(
+        group_counts_by_ids(db, SUBCATEGORIES, "category_id", cat_ids, include_str_forms=False),
+        group_counts_by_ids(db, ASSETS, "category_id", cat_ids, include_str_forms=False),
+    )
     for item in items:
-        try:
-            cat_oid = to_object_id(item["id"])
-            cnt = await db[SUBCATEGORIES].count_documents(
-                {"category_id": cat_oid, "deleted_at": None}
-            )
-            item["subcategory_count"] = cnt
-            item["subcategories_count"] = cnt
-            item["asset_count"] = await db[ASSETS].count_documents(
-                {"category_id": cat_oid, "deleted_at": None}
-            )
-        except Exception:
-            item["subcategory_count"] = 0
-            item["subcategories_count"] = 0
-            item["asset_count"] = 0
+        cnt = sub_counts.get(str(item["id"]), 0)
+        item["subcategory_count"] = cnt
+        item["subcategories_count"] = cnt
+        item["asset_count"] = asset_counts.get(str(item["id"]), 0)
 
     return templates.TemplateResponse(
         request=request,
@@ -107,7 +113,7 @@ async def manager_categories(
             "search": search or "",
             "sort": current_sort,
             "order": sort_order,
-            "super_categories": await list_super_categories(db),
+            "super_categories": super_categories,
             "selected_super": superCategoryId or "",
             "active_tab": "categories",
         },
@@ -197,9 +203,12 @@ async def manager_subcategories(
         sort_order = "asc"
         current_sort = "sequence"
 
-    manager = await get_manager_by_id(db, session["user_id"])
-    all_categories = await list_categories(db, page=1, page_size=500)
-    filter_categories = in_super_category(all_categories.get("items", []), superCategoryId)
+    manager, all_categories, super_categories = await asyncio.gather(
+        get_manager_by_id(db, session["user_id"]),
+        list_category_options(db),
+        list_super_categories(db),
+    )
+    filter_categories = in_super_category(all_categories, superCategoryId)
     subcategories_page = await list_subcategories(
         db,
         category_id=effective_cat_id,
@@ -211,31 +220,21 @@ async def manager_subcategories(
         category_ids=[c["id"] for c in filter_categories] if superCategoryId else None,
     )
 
-    cat_map = {str(c["id"]): c.get("name", "") for c in all_categories.get("items", [])}
+    cat_map = {str(c["id"]): c.get("name", "") for c in all_categories}
     sub_items = subcategories_page.get("items", [])
+    sub_counts = await group_counts_by_ids(
+        db,
+        ASSETS,
+        "sub_category_id",
+        [sub["id"] for sub in sub_items if sub.get("id")],
+        extra_fields=["subCategoryId", "subcategory_id"],
+        deleted_values=[None, False],
+    )
     for sub in sub_items:
-        try:
-            sub_oid = to_object_id(sub["id"])
-            cnt = await db[ASSETS].count_documents(
-                {
-                    "$or": [
-                        {"sub_category_id": sub_oid},
-                        {"sub_category_id": str(sub["id"])},
-                        {"subCategoryId": sub_oid},
-                        {"subCategoryId": str(sub["id"])},
-                        {"subcategory_id": sub_oid},
-                        {"subcategory_id": str(sub["id"])},
-                    ],
-                    "deleted_at": {"$in": [None, False]},
-                }
-            )
-            sub["asset_count"] = cnt
-            sub["assets_count"] = cnt
-            sub["category_name"] = cat_map.get(str(sub.get("category_id", "")), "Unassigned")
-        except Exception:
-            sub["asset_count"] = 0
-            sub["assets_count"] = 0
-            sub["category_name"] = "Unassigned"
+        cnt = sub_counts.get(str(sub["id"]), 0)
+        sub["asset_count"] = cnt
+        sub["assets_count"] = cnt
+        sub["category_name"] = cat_map.get(str(sub.get("category_id", "")), "Unassigned")
 
     return templates.TemplateResponse(
         request=request,
@@ -245,7 +244,7 @@ async def manager_subcategories(
             "manager": manager,
             "subcategories": sub_items,
             "categories": filter_categories,
-            "super_categories": await list_super_categories(db),
+            "super_categories": super_categories,
             "selected_super": superCategoryId or "",
             "categoryId": effective_cat_id or "",
             "category_id": effective_cat_id or "",
@@ -363,33 +362,41 @@ async def manager_assets(
         effective_sort_order = "asc"
         current_sort = "sequence"
 
-    all_categories = await list_categories(db, page=1, page_size=200)
-    filter_categories = in_super_category(all_categories.get("items", []), superCategoryId)
+    manager, all_categories, super_categories = await asyncio.gather(
+        get_manager_by_id(db, session["user_id"]),
+        list_category_options(db),
+        list_super_categories(db),
+    )
+    filter_categories = in_super_category(all_categories, superCategoryId)
     super_cat_ids = [c["id"] for c in filter_categories] if superCategoryId else None
 
-    assets_page = await list_assets(
-        db,
-        category_id=effective_cat,
-        sub_category_id=effective_sub,
-        search=search_query,
-        page=page,
-        page_size=effective_page_size,
-        sort_by=effective_sort_by,
-        sort_order=effective_sort_order,
-        asset_type=selected_type,
-        category_ids=super_cat_ids,
+    async def _subs_for_map() -> list[dict[str, Any]]:
+        if effective_cat:
+            return await list_subcategory_options(db)
+        return []
+
+    assets_page, all_subs, all_subs_for_map = await asyncio.gather(
+        list_assets(
+            db,
+            category_id=effective_cat,
+            sub_category_id=effective_sub,
+            search=search_query,
+            page=page,
+            page_size=effective_page_size,
+            sort_by=effective_sort_by,
+            sort_order=effective_sort_order,
+            asset_type=selected_type,
+            category_ids=super_cat_ids,
+        ),
+        list_subcategory_options(db, category_id=effective_cat, category_ids=super_cat_ids),
+        _subs_for_map(),
     )
 
-    all_subs = await list_subcategories(
-        db, category_id=effective_cat, page=1, page_size=500, category_ids=super_cat_ids
-    )
-
-    category_map = {str(c["id"]): c.get("name", "") for c in all_categories.get("items", [])}
-    if effective_cat:
-        all_subs_for_map = await list_subcategories(db, page=1, page_size=500)
-        subcategory_map = {str(s["id"]): s.get("name", "") for s in all_subs_for_map.get("items", [])}
-    else:
-        subcategory_map = {str(s["id"]): s.get("name", "") for s in all_subs.get("items", [])}
+    category_map = {str(c["id"]): c.get("name", "") for c in all_categories}
+    subcategory_map = {
+        str(s["id"]): s.get("name", "")
+        for s in (all_subs_for_map if effective_cat else all_subs)
+    }
 
     items = assets_page.get("items", [])
     for item in items:
@@ -409,9 +416,9 @@ async def manager_assets(
             "pagination": assets_page,
             "page_size": effective_page_size,
             "categories": filter_categories,
-            "super_categories": await list_super_categories(db),
+            "super_categories": super_categories,
             "selected_super": superCategoryId or "",
-            "subcategories": all_subs.get("items", []),
+            "subcategories": all_subs,
             "selected_cat": effective_cat or "",
             "category_id": effective_cat or "",
             "categoryId": effective_cat or "",

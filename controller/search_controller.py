@@ -1,5 +1,6 @@
 """Search controller for unified global library search across categories, subcategories, and assets."""
 
+import asyncio
 import re
 from pathlib import Path
 from typing import Any
@@ -39,46 +40,13 @@ async def global_search(
     sub_repo = CentralRepository(db, SUBCATEGORIES)
     asset_repo = CentralRepository(db, ASSETS)
 
-    # 1. Search Categories
-    cat_query = {"name": regex_filter, "deleted_at": None}
-    cat_docs = await cat_repo.find_many(
-        query=cat_query,
-        limit=limit,
-        sort=[("name", 1)],
-    )
-
-    # 2. Search Subcategories
-    sub_query = {"name": regex_filter, "deleted_at": None}
-    sub_docs = await sub_repo.find_many(
-        query=sub_query,
-        limit=limit,
-        sort=[("name", 1)],
-    )
-
-    # 3. Search Assets
-    asset_query = {"name": regex_filter, "deleted_at": None}
-    asset_docs = await asset_repo.find_many(
-        query=asset_query,
-        limit=limit,
-        sort=[("name", 1)],
-    )
-
-    # 4. Search App Instances
+    # Run the 5 entity searches concurrently
     inst_query = {
         "$or": [
             {"name": regex_filter},
             {"package_name": regex_filter},
         ]
     }
-    inst_docs = (
-        await db[APP_INSTANCES]
-        .find(inst_query)
-        .limit(limit)
-        .sort("name", 1)
-        .to_list(length=limit)
-    )
-
-    # 5. Search API Keys (exclude secret_hash)
     key_query = {
         "$or": [
             {"name": regex_filter},
@@ -86,12 +54,13 @@ async def global_search(
             {"scopes": regex_filter},
         ]
     }
-    key_docs = (
-        await db[API_KEYS]
-        .find(key_query, {"secret_hash": 0})
-        .limit(limit)
-        .sort("created_at", -1)
-        .to_list(length=limit)
+
+    cat_docs, sub_docs, asset_docs, inst_docs, key_docs = await asyncio.gather(
+        cat_repo.find_many(query={"name": regex_filter, "deleted_at": None}, limit=limit, sort=[("name", 1)]),
+        sub_repo.find_many(query={"name": regex_filter, "deleted_at": None}, limit=limit, sort=[("name", 1)]),
+        asset_repo.find_many(query={"name": regex_filter, "deleted_at": None}, limit=limit, sort=[("name", 1)]),
+        db[APP_INSTANCES].find(inst_query).limit(limit).sort("name", 1).to_list(length=limit),
+        db[API_KEYS].find(key_query, {"secret_hash": 0}).limit(limit).sort("created_at", -1).to_list(length=limit),
     )
 
     # Resolve Category and Subcategory names for breadcrumbs
@@ -108,40 +77,26 @@ async def global_search(
             needed_sub_ids.add(a["sub_category_id"])
 
     # Resolve App Instance names for API Keys
-    needed_inst_ids = set()
-    for k in key_docs:
-        if k.get("app_instance_id"):
-            needed_inst_ids.add(k["app_instance_id"])
+    needed_inst_ids = {k["app_instance_id"] for k in key_docs if k.get("app_instance_id")}
 
-    cat_name_map: dict[str, str] = {}
-    if needed_cat_ids:
-        c_list = (
-            await db[CATEGORIES]
-            .find({"_id": {"$in": list(needed_cat_ids)}}, {"_id": 1, "name": 1})
-            .to_list(length=100)
-        )
-        for c in c_list:
-            cat_name_map[str(c["_id"])] = c.get("name", "")
+    async def _empty() -> list[dict[str, Any]]:
+        return []
 
-    sub_name_map: dict[str, str] = {}
-    if needed_sub_ids:
-        s_list = (
-            await db[SUBCATEGORIES]
-            .find({"_id": {"$in": list(needed_sub_ids)}}, {"_id": 1, "name": 1})
-            .to_list(length=100)
-        )
-        for s in s_list:
-            sub_name_map[str(s["_id"])] = s.get("name", "")
+    c_list, s_list, i_list = await asyncio.gather(
+        db[CATEGORIES].find({"_id": {"$in": list(needed_cat_ids)}}, {"_id": 1, "name": 1}).to_list(length=100)
+        if needed_cat_ids
+        else _empty(),
+        db[SUBCATEGORIES].find({"_id": {"$in": list(needed_sub_ids)}}, {"_id": 1, "name": 1}).to_list(length=100)
+        if needed_sub_ids
+        else _empty(),
+        db[APP_INSTANCES].find({"_id": {"$in": list(needed_inst_ids)}}, {"_id": 1, "name": 1}).to_list(length=100)
+        if needed_inst_ids
+        else _empty(),
+    )
 
-    inst_name_map: dict[str, str] = {}
-    if needed_inst_ids:
-        i_list = (
-            await db[APP_INSTANCES]
-            .find({"_id": {"$in": list(needed_inst_ids)}}, {"_id": 1, "name": 1})
-            .to_list(length=100)
-        )
-        for i in i_list:
-            inst_name_map[str(i["_id"])] = i.get("name", "")
+    cat_name_map = {str(c["_id"]): c.get("name", "") for c in c_list}
+    sub_name_map = {str(s["_id"]): s.get("name", "") for s in s_list}
+    inst_name_map = {str(i["_id"]): i.get("name", "") for i in i_list}
 
     # Format Category results
     categories_res = [

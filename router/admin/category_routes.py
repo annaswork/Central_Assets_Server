@@ -1,3 +1,4 @@
+import asyncio
 from urllib.parse import quote_plus
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
@@ -7,6 +8,7 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from authorization.admin_session import get_current_admin_session
 from config.paths import TEMPLATES_DIR
+from controller.base_controller import group_counts_by_ids
 from controller.category_controller import (
     bulk_create_categories,
     create_category,
@@ -74,33 +76,29 @@ async def admin_list_categories(
         sort_order = "asc"
         current_sort = "sequence"
 
-    data = await list_categories(
-        db,
-        page=page,
-        page_size=effective_page_size,
-        search=search,
-        sort_by=sort_by,
-        sort_order=sort_order,
-        super_category_id=superCategoryId or None,
+    data, super_categories = await asyncio.gather(
+        list_categories(
+            db,
+            page=page,
+            page_size=effective_page_size,
+            search=search,
+            sort_by=sort_by,
+            sort_order=sort_order,
+            super_category_id=superCategoryId or None,
+        ),
+        list_super_categories(db),
     )
-    super_categories = await list_super_categories(db)
     super_names = {sc["id"]: sc["name"] for sc in super_categories}
-    for item in data.get("items", []):
+    items = data.get("items", [])
+    cat_ids = [item["id"] for item in items if item.get("id")]
+    sub_counts, asset_counts = await asyncio.gather(
+        group_counts_by_ids(db, SUBCATEGORIES, "category_id", cat_ids, include_str_forms=False),
+        group_counts_by_ids(db, ASSETS, "category_id", cat_ids, include_str_forms=False),
+    )
+    for item in items:
         item["super_category_name"] = super_names.get(str(item.get("super_category_id") or ""))
-
-    # Attach live subcategory & asset counts for critical warning checks
-    for item in data.get("items", []):
-        try:
-            cat_oid = to_object_id(item["id"])
-            item["subcategory_count"] = await db[SUBCATEGORIES].count_documents(
-                {"category_id": cat_oid, "deleted_at": None}
-            )
-            item["asset_count"] = await db[ASSETS].count_documents(
-                {"category_id": cat_oid, "deleted_at": None}
-            )
-        except Exception:
-            item["subcategory_count"] = 0
-            item["asset_count"] = 0
+        item["subcategory_count"] = sub_counts.get(str(item["id"]), 0)
+        item["asset_count"] = asset_counts.get(str(item["id"]), 0)
 
     toast_message = (
         f"Category '{name}' and all child contents were deleted." if deleted and name else None

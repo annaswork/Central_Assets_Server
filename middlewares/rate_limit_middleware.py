@@ -5,9 +5,9 @@ Enforces:
 2. App surge ceiling across all users combined (default: 10,000 req/min, editable by Manager/Admin).
 """
 
-from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from authorization.rate_limiter import check_dual_layer_rate_limit
 from utils.responses import error_response
@@ -34,10 +34,20 @@ def get_client_ip(request: Request) -> str:
     return "127.0.0.1"
 
 
-class RateLimitMiddleware(BaseHTTPMiddleware):
-    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
-        api_key = getattr(request.state, "api_key", None)
+class RateLimitMiddleware:
+    """Pure ASGI dual-layer rate limiter."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        api_key = scope.get("state", {}).get("api_key")
         if api_key:
+            request = Request(scope, receive=receive)
             # 1. Resolve key prefix / bucket ID
             if isinstance(api_key, dict):
                 prefix = api_key.get("key_prefix") or api_key.get("id") or "unknown"
@@ -85,7 +95,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                         "retry_after": retry_after,
                     }
 
-                return JSONResponse(
+                resp = JSONResponse(
                     status_code=429,
                     content=error_response("RATE_LIMITED", err_message, details=details),
                     headers={
@@ -95,5 +105,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                         "X-RateLimit-Violation": str(violated_layer),
                     },
                 )
+                await resp(scope, receive, send)
+                return
 
-        return await call_next(request)
+        await self.app(scope, receive, send)

@@ -157,6 +157,10 @@ async def execute_central_bulk_action(
         )
         count = upd_res.modified_count
 
+    from database.materialized import bump_all_instance_catalog_versions
+
+    await bump_all_instance_catalog_versions(db)
+
     action_labels = {
         "enable": "enabled",
         "disable": "disabled",
@@ -173,3 +177,58 @@ async def execute_central_bulk_action(
         "action": action,
         "message": f"Successfully {label} {count} item(s)",
     }
+
+
+async def group_counts_by_ids(
+    db: Any,
+    collection_name: str,
+    field: str,
+    ids: list[Any],
+    *,
+    extra_fields: list[str] | None = None,
+    include_str_forms: bool = True,
+    deleted_values: list[Any] | None = None,
+) -> dict[str, int]:
+    """Count non-deleted documents grouped by `field` for a page of parent IDs in one aggregation."""
+    from collections import defaultdict
+    from utils.ids import to_object_id
+
+    if not ids:
+        return {}
+
+    match_vals: list[Any] = []
+    for raw in ids:
+        if raw is None:
+            continue
+        try:
+            oid = to_object_id(raw)
+            match_vals.append(oid)
+            if include_str_forms:
+                match_vals.append(str(oid))
+        except Exception:
+            match_vals.append(str(raw))
+
+    if not match_vals:
+        return {}
+
+    del_filter: Any = {"$in": deleted_values} if deleted_values is not None else None
+    fields = [field, *(extra_fields or [])]
+    match_cond: dict[str, Any] = (
+        {field: {"$in": match_vals}}
+        if len(fields) == 1
+        else {"$or": [{f: {"$in": match_vals}} for f in fields]}
+    )
+    match_cond["deleted_at"] = del_filter
+
+    group_key: Any = f"${field}"
+    if len(fields) > 1:
+        expr: Any = f"${fields[-1]}"
+        for f in reversed(fields[:-1]):
+            expr = {"$ifNull": [f"${f}", expr]}
+        group_key = expr
+
+    counts: dict[str, int] = defaultdict(int)
+    async for row in db[collection_name].aggregate([{"$match": match_cond}, {"$group": {"_id": group_key, "n": {"$sum": 1}}}]):
+        if row.get("_id") is not None:
+            counts[str(row["_id"])] += int(row["n"])
+    return dict(counts)

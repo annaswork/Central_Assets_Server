@@ -11,8 +11,10 @@ from typing import Any, BinaryIO
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pymongo import UpdateOne
 
-from database.collections import ASSETS, CATEGORIES, SUBCATEGORIES
+from database.collections import ASSETS, CATEGORIES, INSTANCE_ASSETS, SUBCATEGORIES
+from database.materialized import bump_all_instance_catalog_versions
 from utils.csv_utils import iter_csv_rows
+from utils.ids import to_object_id
 
 # Writes per bulk_write round-trip.
 BULK_BATCH_SIZE = 1000
@@ -288,6 +290,31 @@ async def apply_csv_column_updates(
             ),
         }
     await _flush()
+
+    if updated_count > 0 and not (isinstance(db, dict) and INSTANCE_ASSETS not in db):
+        if is_asset:
+            updated_oids = []
+            for u in updated:
+                if u.get("id"):
+                    try:
+                        updated_oids.append(to_object_id(u["id"]))
+                    except Exception:
+                        pass
+            # Mark affected instance rows for fallback/re-materialization when updating central assets via CSV
+            if updated_count <= MAX_REPORTED_ROWS and updated_oids:
+                await db[INSTANCE_ASSETS].update_many(
+                    {"source_id": {"$in": updated_oids}, "deleted_at": None},
+                    {"$set": {"resolved_v": 0}},
+                )
+            else:
+                await db[INSTANCE_ASSETS].update_many(
+                    {"source_id": {"$ne": None}, "deleted_at": None},
+                    {"$set": {"resolved_v": 0}},
+                )
+            from utils.perf_cache import materialized_ready_cache
+
+            materialized_ready_cache.clear()
+        await bump_all_instance_catalog_versions(db)
 
     return {
         "success": True,

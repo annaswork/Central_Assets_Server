@@ -41,6 +41,7 @@ from database.models.subcategory import SubcategoryCreate
 from database.models.super_category import SuperCategoryCreate
 from utils.datetimes import utc_now
 from utils.errors import ConflictError, NotFoundError, UnauthorizedError, ValidationError
+from utils.file_utils import with_content_version
 from utils.ids import to_object_id
 from utils.slugify import slugify
 
@@ -267,6 +268,9 @@ async def delete_manager_account(
         "updated_at": now,
     }
     key_res = await db[API_KEYS].update_many(owner_match, {"$set": key_set})
+    from authorization.api_key import invalidate_api_key_cache
+
+    invalidate_api_key_cache()
 
     # Remove manager-specific access grants and pending access requests
     await db[APP_INSTANCE_ACCESS].delete_many({"$or": [{"manager_id": m_oid}, {"manager_id": str(m_oid)}]})
@@ -417,6 +421,9 @@ async def set_manager_central_access(
     updated = await db[MANAGERS].find_one({"_id": m_oid}, {"password_hash": 0, "encrypted_password": 0, "totp_secret": 0, "backup_codes": 0})
     doc = serialize_mongo_doc(updated)
     doc["can_access_central_data"] = bool(doc.get("can_access_central_data", True))
+    from utils.perf_cache import user_profile_cache
+
+    user_profile_cache.delete(("manager", str(m_oid)))
     return doc
 
 
@@ -829,7 +836,10 @@ async def apply_message_proposal_to_central(
                 comp_dest = dest_dir / f"thumb_{Path(clean_fname).stem}.webp"
                 if not comp_dest.exists():
                     shutil.copy2(companion_thumb, comp_dest)
-            return build_central_static_url("", cat_folder, sub_folder, clean_fname, asset_folder=copy_asset_folder)
+            promoted_url = build_central_static_url(
+                "", cat_folder, sub_folder, clean_fname, asset_folder=copy_asset_folder
+            )
+            return with_content_version(promoted_url, dest_path.read_bytes())
 
         def _promote_more_fields(obj: Any) -> Any:
             if isinstance(obj, dict):

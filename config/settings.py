@@ -23,6 +23,25 @@ class Settings(BaseSettings):
     # Database
     MONGODB_URI: str = "mongodb://localhost:27017"
     MONGODB_DB_NAME: str = "admin_assets_db"
+    MONGODB_MAX_POOL_SIZE: int = 100
+    MONGODB_MIN_POOL_SIZE: int = 10
+
+    # Performance, Caching & Zero-Downtime Rollout Toggles
+    RUN_STARTUP_MIGRATIONS: bool = False
+    API_KEY_CACHE_TTL_SECONDS: int = 30
+    API_KEY_LAST_USED_FLUSH_SECONDS: float = 30.0
+    CATALOG_CACHE_TTL_SECONDS: int = 300
+    CATALOG_CACHE_MAX_ENTRIES: int = 512
+    USE_MATERIALIZED_CATALOG_READS: bool = True
+    USE_X_ACCEL_REDIRECT: bool = False
+    X_ACCEL_PREFIX: str = "/_protected_static"
+    ENABLE_ANALYTICS_ROLLUP_TASK: bool = True
+
+    # CDN & Signed Media URLs (opt-in; leave empty/False to serve `/static/...` directly)
+    CDN_BASE_URL: str = ""
+    ENABLE_SIGNED_MEDIA_URLS: bool = False
+    MEDIA_SIGNING_SECRET: str = ""
+    MEDIA_SIGNED_URL_TTL_SECONDS: int = 86400
 
     # Security
     SECRET_KEY: str = "change_this_to_a_secure_random_string_in_production_min_32_chars"

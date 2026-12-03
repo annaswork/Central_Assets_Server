@@ -1,0 +1,1093 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Server Health &amp; Million-User Scale Tester</title>
+  <style>
+    :root {
+      --bg: #0b101b;
+      --panel: #131a2a;
+      --panel-2: #192338;
+      --border: #26334d;
+      --text: #e6edf7;
+      --muted: #8ea0be;
+      --accent: #38bdf8;
+      --accent-2: #6366f1;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+      --cached: #a855f7;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 14px;
+      line-height: 1.45;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 22px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand h1 { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: 0.2px; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .pill.ok { color: var(--ok); border-color: rgba(34,197,94,0.35); background: rgba(34,197,94,0.1); }
+    .pill.warn { color: var(--warn); border-color: rgba(245,158,11,0.35); background: rgba(245,158,11,0.1); }
+    .pill.err { color: var(--err); border-color: rgba(239,68,68,0.35); background: rgba(239,68,68,0.1); }
+    .pill.info { color: var(--accent); border-color: rgba(56,189,248,0.35); background: rgba(56,189,248,0.1); }
+
+    .layout {
+      display: grid;
+      grid-template-columns: 380px 1fr;
+      gap: 16px;
+      padding: 16px 20px 40px;
+      max-width: 1720px;
+      margin: 0 auto;
+    }
+    @media (max-width: 1120px) {
+      .layout { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 15px;
+      margin-bottom: 14px;
+    }
+    .card h2 {
+      margin: 0 0 11px;
+      font-size: 13px;
+      text-transform: uppercase;
+      letter-spacing: 0.7px;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    label {
+      display: block;
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 4px;
+      font-weight: 500;
+    }
+    input[type="text"], input[type="number"], input[type="password"], select, textarea {
+      width: 100%;
+      padding: 8px 10px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--text);
+      font-size: 13px;
+      font-family: var(--sans);
+      outline: none;
+    }
+    input:focus, select:focus, textarea:focus { border-color: var(--accent); }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }
+    .row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-bottom: 10px; }
+    .field { margin-bottom: 10px; }
+    .checks { display: flex; flex-direction: column; gap: 7px; margin: 10px 0; }
+    .chk {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      font-size: 12.5px;
+      color: var(--text);
+      cursor: pointer;
+    }
+    .chk input { margin-top: 2px; accent-color: var(--accent); }
+    .chk small { display: block; color: var(--muted); font-size: 11px; }
+
+    button {
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      color: var(--text);
+      padding: 8px 12px;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    button:hover:not(:disabled) { border-color: var(--accent); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.primary { background: linear-gradient(135deg, #0284c7, #4f46e5); border-color: transparent; }
+    button.danger { background: rgba(239,68,68,0.16); border-color: rgba(239,68,68,0.5); color: #fca5a5; }
+    button.sm { padding: 5px 8px; font-size: 11.5px; }
+    .btn-bar { display: flex; gap: 8px; flex-wrap: wrap; }
+
+    .app-row {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 8px;
+      margin-bottom: 8px;
+    }
+    .app-row-head { display: flex; gap: 6px; margin-bottom: 6px; align-items: center; }
+    .app-row-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    .mono { font-family: var(--mono); }
+
+    .kpis {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .kpi {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 12px 14px;
+    }
+    .kpi .k-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
+    .kpi .k-val { font-size: 22px; font-weight: 700; margin: 4px 0 2px; font-family: var(--mono); }
+    .kpi .k-sub { font-size: 11.5px; color: var(--muted); }
+
+    .charts-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+      margin-bottom: 14px;
+    }
+    @media (max-width: 900px) { .charts-grid { grid-template-columns: 1fr; } }
+    canvas {
+      width: 100%;
+      height: 220px;
+      display: block;
+      background: #0d1423;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+    }
+    .legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 11.5px; color: var(--muted); margin-top: 7px; }
+    .legend span { display: inline-flex; align-items: center; gap: 5px; }
+    .dot { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
+
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td {
+      text-align: left;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+    }
+    th { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; }
+    td.num, th.num { text-align: right; font-family: var(--mono); }
+    .diag-list { display: flex; flex-direction: column; gap: 8px; }
+    .diag-item {
+      border-left: 3px solid var(--accent);
+      background: var(--panel-2);
+      padding: 9px 11px;
+      border-radius: 0 6px 6px 0;
+    }
+    .diag-item.ok { border-left-color: var(--ok); }
+    .diag-item.warn { border-left-color: var(--warn); }
+    .diag-item.error { border-left-color: var(--err); }
+    .diag-item strong { display: block; font-size: 13px; margin-bottom: 2px; }
+    .diag-item span { font-size: 12px; color: var(--muted); }
+
+    .proj-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .proj-box {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 11px 12px;
+    }
+    .proj-box .p-title { font-size: 11px; color: var(--muted); text-transform: uppercase; }
+    .proj-box .p-num { font-size: 21px; font-weight: 700; font-family: var(--mono); margin: 4px 0; color: var(--accent); }
+    .proj-box .p-sub { font-size: 11.5px; color: var(--muted); }
+
+    .hidden { display: none !important; }
+    .error-log {
+      max-height: 150px;
+      overflow-y: auto;
+      background: #0d1423;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: #fca5a5;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>Server Health &amp; Million-User Scale Tester</h1>
+      <span id="runStatusBadge" class="pill info">Idle</span>
+      <span id="liveHealthBadge" class="pill">Target: Not Probed</span>
+    </div>
+    <div class="btn-bar">
+      <select id="historySelect" style="width:220px;">
+        <option value="">Recent runs...</option>
+      </select>
+      <button id="downloadReportBtn" disabled>Export JSON Report</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <!-- Left Configuration Column -->
+    <aside>
+      <div class="card">
+        <h2>
+          Target Server
+          <button type="button" id="probeBtn" class="sm">Probe Health &amp; Apps</button>
+        </h2>
+        <div class="field">
+          <label for="baseUrlInput">Target Server URL (Live VM or Local)</label>
+          <input id="baseUrlInput" type="text" value="http://127.0.0.1:8000" placeholder="https://api.yourdomain.com" />
+        </div>
+        <div id="probeBanner" class="pill hidden" style="margin-top:6px; width:100%; justify-content:space-between;"></div>
+      </div>
+
+      <div class="card">
+        <h2>
+          App Instances (10+ Multi-App Pool)
+          <div class="btn-bar">
+            <button type="button" id="bulkImportToggle" class="sm">Paste JSON</button>
+            <button type="button" id="addAppBtn" class="sm">+ Add App</button>
+          </div>
+        </h2>
+        <div id="bulkImportBox" class="field hidden">
+          <label>Paste JSON array: [{"label":"App 1","instance_id":"...","api_key":"ak_..."}]</label>
+          <textarea id="bulkJsonInput" rows="4" class="mono" placeholder='[{"label":"App 1","instance_id":"6650...","api_key":"ak_prod_..."}]'></textarea>
+          <div class="btn-bar" style="margin-top:6px;">
+            <button type="button" id="applyBulkJsonBtn" class="sm primary">Apply JSON Apps</button>
+          </div>
+        </div>
+        <div id="appsContainer"></div>
+        <div class="checks" style="margin-bottom:0;">
+          <label class="chk">
+            <input type="checkbox" id="rememberAppsChk" />
+            <span>Remember target &amp; keys in browser sessionStorage</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Load Profile &amp; Million-User Options</h2>
+        <div class="field">
+          <label for="scenarioSelect">Benchmark Scenario</label>
+          <select id="scenarioSelect">
+            <option value="multi_app_millions">Multi-App Millions Mix (Catalog + Pages + Media)</option>
+            <option value="heavy_30k_browse">Heavy 30k+ Assets Browse (Deep Pages + Filters)</option>
+            <option value="catalog_cold_and_warm">Catalog Cold vs Warm ETag (304 Revalidation)</option>
+            <option value="media_cdn_cache">Static Media &amp; CDN Cache Header Audit</option>
+            <option value="step_ramp">Step-Load Saturation Ramp (Find Breaking Point)</option>
+          </select>
+        </div>
+
+        <div id="constantLoadFields" class="row">
+          <div>
+            <label for="concurrencyInput">Concurrent Workers</label>
+            <input id="concurrencyInput" type="number" min="1" max="1000" value="40" />
+          </div>
+          <div>
+            <label for="durationInput">Duration (sec)</label>
+            <input id="durationInput" type="number" min="2" max="600" value="20" />
+          </div>
+        </div>
+
+        <div id="stepRampFields" class="row hidden">
+          <div>
+            <label for="stagesInput">Concurrency Stages</label>
+            <input id="stagesInput" type="text" value="10, 25, 50, 100, 200" />
+          </div>
+          <div>
+            <label for="stageSecInput">Sec / Stage</label>
+            <input id="stageSecInput" type="number" min="2" max="120" value="5" />
+          </div>
+        </div>
+
+        <div class="row-3">
+          <div>
+            <label for="pageSizeInput">Page Size</label>
+            <input id="pageSizeInput" type="number" min="5" max="200" value="50" />
+          </div>
+          <div>
+            <label for="warmEtagInput">Warm ETag %</label>
+            <input id="warmEtagInput" type="number" min="0" max="95" value="55" />
+          </div>
+          <div>
+            <label for="ipPoolInput">Virtual IPs</label>
+            <input id="ipPoolInput" type="number" min="1" max="1000000" value="50000" />
+          </div>
+        </div>
+
+        <div class="checks">
+          <label class="chk">
+            <input type="checkbox" id="simIpChk" checked />
+            <span>Rotate X-Forwarded-For across Virtual IPs<small>Simulates distributed mobile users instead of 1-IP 429 limit</small></span>
+          </label>
+          <label class="chk">
+            <input type="checkbox" id="compactChk" checked />
+            <span>Use ?compact=true on catalog &amp; lists<small>Recommended mobile fast-browse mode</small></span>
+          </label>
+          <label class="chk">
+            <input type="checkbox" id="skipTotalsChk" checked />
+            <span>Use ?include_total=false on infinite scroll pages<small>Avoids expensive count queries over 30k+ assets</small></span>
+          </label>
+          <label class="chk">
+            <input type="checkbox" id="mediaFetchChk" checked />
+            <span>Include /static/ media &amp; thumbnail header checks</span>
+          </label>
+          <label class="chk">
+            <input type="checkbox" id="allowWriteChk" />
+            <span>Allow POST /track/batch write load (OFF = read-only safe)<small>Leave OFF when probing production data you do not want incremented</small></span>
+          </label>
+        </div>
+
+        <div class="btn-bar" style="margin-top:12px;">
+          <button id="startRunBtn" class="primary" style="flex:1;">Start Load Test</button>
+          <button id="stopRunBtn" class="danger" disabled>Emergency Stop</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Right Telemetry & Projections Workspace -->
+    <main>
+      <div class="kpis">
+        <div class="kpi">
+          <div class="k-label">Throughput</div>
+          <div id="kpiRps" class="k-val">0 RPS</div>
+          <div id="kpiTotalReqs" class="k-sub">0 requests</div>
+        </div>
+        <div class="kpi">
+          <div class="k-label">Latency p50 / p95</div>
+          <div id="kpiP95" class="k-val">0 / 0 ms</div>
+          <div id="kpiP99" class="k-sub">p99: 0 ms | avg: 0 ms</div>
+        </div>
+        <div class="kpi">
+          <div class="k-label">Success &amp; Cache 304</div>
+          <div id="kpiSuccess" class="k-val" style="color:var(--ok);">0 / 0</div>
+          <div id="kpiBandwidth" class="k-sub">0 MB transferred</div>
+        </div>
+        <div class="kpi">
+          <div class="k-label">Rate Limit (429)</div>
+          <div id="kpi429" class="k-val" style="color:var(--warn);">0</div>
+          <div class="k-sub">Layer-1 IP / Layer-2 Surge</div>
+        </div>
+        <div class="kpi">
+          <div class="k-label">Server / Net Errors</div>
+          <div id="kpiErr" class="k-val" style="color:var(--err);">0%</div>
+          <div id="kpiErrDetail" class="k-sub">0x 5xx | 0 net errs</div>
+        </div>
+        <div class="kpi">
+          <div class="k-label">Target Ready / Mongo</div>
+          <div id="kpiHealth" class="k-val">-</div>
+          <div id="kpiHost" class="k-sub">Awaiting health probe</div>
+        </div>
+      </div>
+
+      <div class="charts-grid">
+        <div class="card">
+          <h2>Live Throughput &amp; Response Breakdown</h2>
+          <canvas id="rpsChart" width="600" height="220"></canvas>
+          <div class="legend">
+            <span><i class="dot" style="background:#38bdf8;"></i> Total RPS</span>
+            <span><i class="dot" style="background:#22c55e;"></i> 2xx OK</span>
+            <span><i class="dot" style="background:#a855f7;"></i> 304 ETag Hit</span>
+            <span><i class="dot" style="background:#f59e0b;"></i> 429 Throttled</span>
+            <span><i class="dot" style="background:#ef4444;"></i> Errors</span>
+          </div>
+        </div>
+        <div class="card">
+          <h2>Latency Percentiles &amp; DB Health (ms)</h2>
+          <canvas id="latChart" width="600" height="220"></canvas>
+          <div class="legend">
+            <span><i class="dot" style="background:#22c55e;"></i> p50 ms</span>
+            <span><i class="dot" style="background:#f59e0b;"></i> p95 ms</span>
+            <span><i class="dot" style="background:#ef4444;"></i> p99 ms</span>
+            <span><i class="dot" style="background:#38bdf8;"></i> /ready DB ms</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>
+          Million-User Scale Projection (Origin vs ETag + CDN Edge)
+          <span id="capacityVerdict" class="pill info">Run benchmark to project</span>
+        </h2>
+        <div class="proj-grid">
+          <div class="proj-box">
+            <div class="p-title">Origin Safe Sustained RPS</div>
+            <div id="projOriginRps" class="p-num">-</div>
+            <div class="p-sub">70% SLA headroom on live origin</div>
+          </div>
+          <div class="proj-box">
+            <div class="p-title">Origin-Only MAU / DAU</div>
+            <div id="projOriginMau" class="p-num">-</div>
+            <div id="projOriginDau" class="p-sub">Without CDN/ETag offload</div>
+          </div>
+          <div class="proj-box">
+            <div class="p-title">Effective Client RPS (w/ CDN)</div>
+            <div id="projCdnRps" class="p-num" style="color:var(--ok);">-</div>
+            <div id="projMultiplier" class="p-sub">Offload multiplier: -</div>
+          </div>
+          <div class="proj-box">
+            <div class="p-title">With ETag + CDN MAU / DAU</div>
+            <div id="projCdnMau" class="p-num" style="color:var(--ok);">-</div>
+            <div id="projCdnDau" class="p-sub">Target &gt;= 1,000,000 MAU</div>
+          </div>
+        </div>
+        <div class="row-3">
+          <div>
+            <label for="assumpDauPct">DAU % of MAU</label>
+            <input id="assumpDauPct" type="number" step="0.5" value="12" />
+          </div>
+          <div>
+            <label for="assumpReqsDau">Reqs / DAU / Day</label>
+            <input id="assumpReqsDau" type="number" step="1" value="18" />
+          </div>
+          <div>
+            <label for="assumpPeakMult">Peak Hour Multiplier</label>
+            <input id="assumpPeakMult" type="number" step="0.5" value="3" />
+          </div>
+          <div>
+            <label for="assumpEtagPct">Client ETag 304 Hit %</label>
+            <input id="assumpEtagPct" type="number" step="1" value="75" />
+          </div>
+          <div>
+            <label for="assumpCdnPct">CDN Media Offload %</label>
+            <input id="assumpCdnPct" type="number" step="1" value="92" />
+          </div>
+          <div>
+            <label for="assumpSlaMs">Target p95 SLA (ms)</label>
+            <input id="assumpSlaMs" type="number" step="10" value="250" />
+          </div>
+        </div>
+      </div>
+
+      <div id="stageCard" class="card hidden">
+        <h2>Step-Load Saturation Stages</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>Concurrency</th>
+              <th class="num">Requests</th>
+              <th class="num">RPS</th>
+              <th class="num">p50 ms</th>
+              <th class="num">p95 ms</th>
+              <th class="num">p99 ms</th>
+              <th class="num">429s</th>
+              <th class="num">Errors</th>
+            </tr>
+          </thead>
+          <tbody id="stageTableBody"></tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <h2>Diagnostics &amp; Cache Hygiene Audit</h2>
+        <div id="diagList" class="diag-list">
+          <div class="diag-item">
+            <strong>Ready</strong>
+            <span>Configure your target server URL and at least one App Instance API key, then Probe or Start Load Test.</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Per-Endpoint Latency &amp; Throughput</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>Endpoint / Operation</th>
+              <th class="num">Reqs</th>
+              <th class="num">2xx</th>
+              <th class="num">304</th>
+              <th class="num">429</th>
+              <th class="num">Err</th>
+              <th class="num">p50 ms</th>
+              <th class="num">p95 ms</th>
+              <th class="num">p99 ms</th>
+              <th class="num">Max ms</th>
+              <th class="num">MB</th>
+            </tr>
+          </thead>
+          <tbody id="endpointTableBody">
+            <tr><td colspan="11" style="color:var(--muted);">No samples recorded yet.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div id="probeAppsCard" class="card hidden">
+        <h2>Discovered Instance Stats &amp; Compact Payload Savings</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>App Label</th>
+              <th>Instance ID</th>
+              <th class="num">Assets</th>
+              <th class="num">Categories</th>
+              <th class="num">Full Catalog</th>
+              <th class="num">Compact Catalog</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="probeAppsBody"></tbody>
+        </table>
+      </div>
+
+      <div id="errorCard" class="card hidden">
+        <h2>Recent Errors Sample</h2>
+        <div id="errorLog" class="error-log"></div>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    const state = {
+      apps: [{ label: "Primary App", instance_id: "", api_key: "", weight: 1 }],
+      activeRunId: null,
+      eventSource: null,
+      lastSnapshot: null,
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    function esc(v) {
+      return String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
+    }
+
+    function fmtNum(n) {
+      return Number(n || 0).toLocaleString();
+    }
+
+    function saveSessionConfig() {
+      if (!$("rememberAppsChk").checked) {
+        sessionStorage.removeItem("speedTesterConfig");
+        return;
+      }
+      sessionStorage.setItem("speedTesterConfig", JSON.stringify({
+        baseUrl: $("baseUrlInput").value,
+        apps: state.apps,
+      }));
+    }
+
+    function loadSessionConfig() {
+      try {
+        const raw = sessionStorage.getItem("speedTesterConfig");
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        if (parsed.baseUrl) $("baseUrlInput").value = parsed.baseUrl;
+        if (Array.isArray(parsed.apps) && parsed.apps.length) {
+          state.apps = parsed.apps;
+          $("rememberAppsChk").checked = true;
+        }
+      } catch {}
+    }
+
+    function renderApps() {
+      const box = $("appsContainer");
+      box.innerHTML = "";
+      state.apps.forEach((app, idx) => {
+        const div = document.createElement("div");
+        div.className = "app-row";
+        div.innerHTML = `
+          <div class="app-row-head">
+            <input type="text" data-idx="${idx}" data-field="label" value="${esc(app.label)}" placeholder="App label" />
+            <button type="button" class="sm danger" data-remove="${idx}" ${state.apps.length <= 1 ? "disabled" : ""}>X</button>
+          </div>
+          <div class="app-row-grid">
+            <input type="text" class="mono" data-idx="${idx}" data-field="instance_id" value="${esc(app.instance_id)}" placeholder="Instance ID" />
+            <input type="password" class="mono" data-idx="${idx}" data-field="api_key" value="${esc(app.api_key)}" placeholder="X-API-Key" />
+          </div>
+        `;
+        box.appendChild(div);
+      });
+
+      box.querySelectorAll("input[data-idx]").forEach((inp) => {
+        inp.addEventListener("input", () => {
+          state.apps[Number(inp.dataset.idx)][inp.dataset.field] = inp.value;
+          saveSessionConfig();
+        });
+      });
+      box.querySelectorAll("button[data-remove]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          if (state.apps.length > 1) {
+            state.apps.splice(Number(btn.dataset.remove), 1);
+            renderApps();
+            saveSessionConfig();
+          }
+        });
+      });
+    }
+
+    $("addAppBtn").addEventListener("click", () => {
+      state.apps.push({ label: `App ${state.apps.length + 1}`, instance_id: "", api_key: "", weight: 1 });
+      renderApps();
+      saveSessionConfig();
+    });
+
+    $("bulkImportToggle").addEventListener("click", () => {
+      $("bulkImportBox").classList.toggle("hidden");
+    });
+
+    $("applyBulkJsonBtn").addEventListener("click", () => {
+      try {
+        const arr = JSON.parse($("bulkJsonInput").value);
+        if (!Array.isArray(arr) || !arr.length) throw new Error("Expected non-empty array");
+        state.apps = arr.map((item, idx) => ({
+          label: String(item.label || item.name || `App ${idx + 1}`),
+          instance_id: String(item.instance_id || item.id || ""),
+          api_key: String(item.api_key || item.key || ""),
+          weight: Number(item.weight || 1),
+        }));
+        renderApps();
+        saveSessionConfig();
+        $("bulkImportBox").classList.add("hidden");
+      } catch (e) {
+        alert("Invalid JSON array: " + e.message);
+      }
+    });
+
+    $("rememberAppsChk").addEventListener("change", saveSessionConfig);
+    $("baseUrlInput").addEventListener("input", saveSessionConfig);
+
+    $("scenarioSelect").addEventListener("change", () => {
+      const isStep = $("scenarioSelect").value === "step_ramp";
+      $("constantLoadFields").classList.toggle("hidden", isStep);
+      $("stepRampFields").classList.toggle("hidden", !isStep);
+    });
+
+    function readAssumptions() {
+      return {
+        dau_of_mau_pct: Number($("assumpDauPct").value || 12),
+        requests_per_dau_per_day: Number($("assumpReqsDau").value || 18),
+        peak_to_avg_ratio: Number($("assumpPeakMult").value || 3),
+        etag_304_hit_ratio_pct: Number($("assumpEtagPct").value || 75),
+        cdn_media_offload_pct: Number($("assumpCdnPct").value || 92),
+        sla_p95_ms: Number($("assumpSlaMs").value || 250),
+      };
+    }
+
+    async function refreshProjection() {
+      if (!state.activeRunId) return;
+      try {
+        const res = await fetch(`/api/runs/${state.activeRunId}/project`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(readAssumptions()),
+        });
+        if (res.ok) {
+          const proj = await res.json();
+          renderProjection(proj);
+        }
+      } catch {}
+    }
+
+    ["assumpDauPct", "assumpReqsDau", "assumpPeakMult", "assumpEtagPct", "assumpCdnPct", "assumpSlaMs"].forEach((id) => {
+      $(id).addEventListener("change", refreshProjection);
+    });
+
+    function cleanApps() {
+      return state.apps
+        .map((a) => ({
+          label: (a.label || "App").trim(),
+          instance_id: (a.instance_id || "").trim(),
+          api_key: (a.api_key || "").trim(),
+          weight: Number(a.weight || 1),
+        }))
+        .filter((a) => a.instance_id && a.api_key);
+    }
+
+    $("probeBtn").addEventListener("click", async () => {
+      const base_url = $("baseUrlInput").value.trim();
+      const apps = cleanApps();
+      $("probeBtn").disabled = true;
+      $("liveHealthBadge").textContent = "Probing...";
+      $("liveHealthBadge").className = "pill info";
+      try {
+        const res = await fetch("/api/probe", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ base_url, apps }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Probe failed");
+
+        const hOk = data.health?.ok;
+        const rOk = data.ready?.ok;
+        const dbName = data.ready?.body?.database || "unknown";
+        $("liveHealthBadge").textContent = rOk ? `Healthy | DB: ${dbName} (${data.ready.latency_ms}ms)` : `Degraded (ready=${data.ready?.status_code})`;
+        $("liveHealthBadge").className = "pill " + (hOk && rOk ? "ok" : "err");
+        $("kpiHealth").textContent = `${data.ready?.latency_ms ?? "-"} ms`;
+        $("kpiHost").textContent = data.tester_host?.load_1m != null
+          ? `Tester load: ${data.tester_host.load_1m} | RAM: ${data.tester_host.mem_used_pct}%`
+          : `DB: ${dbName}`;
+
+        const b = $("probeBanner");
+        b.classList.remove("hidden");
+        b.className = "pill " + (hOk && rOk ? "ok" : "err");
+        b.innerHTML = `<span>/health ${data.health?.latency_ms}ms</span><span>/ready ${data.ready?.latency_ms}ms</span>`;
+
+        if (data.apps?.length) {
+          $("probeAppsCard").classList.remove("hidden");
+          $("probeAppsBody").innerHTML = data.apps.map((a) => `
+            <tr>
+              <td>${esc(a.label)}</td>
+              <td class="mono">${esc(a.instance_id)}</td>
+              <td class="num">${fmtNum(a.total_assets)}</td>
+              <td class="num">${fmtNum(a.total_categories)}</td>
+              <td class="num">${a.catalog_bytes ? (a.catalog_bytes/1024).toFixed(1) + " KB" : "-"}</td>
+              <td class="num">${a.compact_catalog_bytes ? (a.compact_catalog_bytes/1024).toFixed(1) + " KB" : "-"}</td>
+              <td>${a.error ? `<span class="pill err">${esc(a.error)}</span>` : `<span class="pill ok">OK (${a.sample_media_urls_discovered} media)</span>`}</td>
+            </tr>
+          `).join("");
+        }
+
+        if (data.recommendations?.length) {
+          $("diagList").innerHTML = data.recommendations.map((msg) => `
+            <div class="diag-item warn"><strong>Probe Finding</strong><span>${esc(msg)}</span></div>
+          `).join("");
+        }
+      } catch (e) {
+        $("liveHealthBadge").textContent = "Probe Failed";
+        $("liveHealthBadge").className = "pill err";
+        alert("Probe failed: " + e.message);
+      } finally {
+        $("probeBtn").disabled = false;
+      }
+    });
+
+    $("startRunBtn").addEventListener("click", async () => {
+      const apps = cleanApps();
+      if (!apps.length) {
+        alert("Please provide at least one App Instance ID and X-API-Key.");
+        return;
+      }
+      const stages = $("stagesInput").value.split(",").map((s) => Number(s.trim())).filter((n) => n > 0);
+      const payload = {
+        base_url: $("baseUrlInput").value.trim(),
+        apps,
+        scenario: $("scenarioSelect").value,
+        concurrency: Number($("concurrencyInput").value || 40),
+        duration_seconds: Number($("durationInput").value || 20),
+        page_size: Number($("pageSizeInput").value || 50),
+        simulate_unique_ips: $("simIpChk").checked,
+        virtual_user_ip_pool: Number($("ipPoolInput").value || 50000),
+        use_compact_mode: $("compactChk").checked,
+        skip_exact_totals: $("skipTotalsChk").checked,
+        warm_etag_ratio_pct: Number($("warmEtagInput").value || 55),
+        include_media_fetch: $("mediaFetchChk").checked,
+        allow_write_tracking: $("allowWriteChk").checked,
+        stage_concurrencies: stages.length ? stages : [10, 25, 50],
+        stage_duration_seconds: Number($("stageSecInput").value || 5),
+        projection: readAssumptions(),
+      };
+
+      if (state.eventSource) {
+        state.eventSource.close();
+        state.eventSource = null;
+      }
+
+      $("startRunBtn").disabled = true;
+      $("stopRunBtn").disabled = false;
+      try {
+        const res = await fetch("/api/runs/start", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const snap = await res.json();
+        if (!res.ok) throw new Error(snap.detail || "Failed to start run");
+        state.activeRunId = snap.run_id;
+        renderSnapshot(snap);
+        openStream(snap.run_id);
+        refreshHistory();
+      } catch (e) {
+        $("startRunBtn").disabled = false;
+        $("stopRunBtn").disabled = true;
+        alert("Failed to start run: " + e.message);
+      }
+    });
+
+    $("stopRunBtn").addEventListener("click", async () => {
+      if (!state.activeRunId) return;
+      $("stopRunBtn").disabled = true;
+      try {
+        const res = await fetch(`/api/runs/${state.activeRunId}/stop`, { method: "POST" });
+        if (res.ok) renderSnapshot(await res.json());
+      } finally {
+        refreshHistory();
+      }
+    });
+
+    $("downloadReportBtn").addEventListener("click", () => {
+      if (state.activeRunId) window.location.href = `/api/runs/${state.activeRunId}/report`;
+    });
+
+    $("historySelect").addEventListener("change", async () => {
+      const rid = $("historySelect").value;
+      if (!rid) return;
+      if (state.eventSource) {
+        state.eventSource.close();
+        state.eventSource = null;
+      }
+      const res = await fetch(`/api/runs/${rid}`);
+      if (res.ok) {
+        const snap = await res.json();
+        state.activeRunId = rid;
+        renderSnapshot(snap);
+        if (snap.status === "running") openStream(rid);
+      }
+    });
+
+    function openStream(runId) {
+      const es = new EventSource(`/api/runs/${runId}/stream`);
+      state.eventSource = es;
+      es.onmessage = (ev) => {
+        try {
+          const snap = JSON.parse(ev.data);
+          renderSnapshot(snap);
+          if (snap.status !== "running") {
+            es.close();
+            state.eventSource = null;
+            refreshHistory();
+          }
+        } catch {}
+      };
+      es.onerror = () => {
+        es.close();
+        state.eventSource = null;
+      };
+    }
+
+    async function refreshHistory() {
+      try {
+        const res = await fetch("/api/runs");
+        if (!res.ok) return;
+        const data = await res.json();
+        const sel = $("historySelect");
+        const curr = state.activeRunId || "";
+        sel.innerHTML = `<option value="">Recent runs (${data.runs.length})...</option>` +
+          data.runs.map((r) => `<option value="${esc(r.run_id)}" ${r.run_id === curr ? "selected" : ""}>${esc(r.scenario)} | ${r.total_requests} reqs (${r.status})</option>`).join("");
+      } catch {}
+    }
+
+    function renderProjection(proj) {
+      if (!proj) return;
+      $("projOriginRps").textContent = `${proj.sla_safe_origin_rps} RPS`;
+      $("projOriginMau").textContent = fmtNum(proj.origin_only_estimated_mau);
+      $("projOriginDau").textContent = `${fmtNum(proj.origin_only_estimated_dau)} DAU (origin-only)`;
+      $("projCdnRps").textContent = `${fmtNum(proj.effective_client_rps_with_cdn)} RPS`;
+      $("projMultiplier").textContent = `Offload multiplier: ${proj.cdn_etag_offload_multiplier}x`;
+      $("projCdnMau").textContent = fmtNum(proj.with_cdn_estimated_mau);
+      $("projCdnDau").textContent = `${fmtNum(proj.with_cdn_estimated_dau)} DAU w/ ETag + CDN`;
+
+      const badge = $("capacityVerdict");
+      badge.textContent = proj.verdict.replace(/_/g, " ");
+      badge.className = "pill " + (proj.verdict === "READY_FOR_MILLIONS" ? "ok" : "warn");
+    }
+
+    function renderSnapshot(snap) {
+      state.lastSnapshot = snap;
+      const running = snap.status === "running";
+      $("startRunBtn").disabled = running;
+      $("stopRunBtn").disabled = !running;
+      $("downloadReportBtn").disabled = !snap.run_id;
+
+      const statusBadge = $("runStatusBadge");
+      statusBadge.textContent = `${snap.status.toUpperCase()} (${snap.elapsed_seconds}s)`;
+      statusBadge.className = "pill " + (running ? "info" : snap.status === "failed" ? "err" : "ok");
+
+      const s = snap.summary || {};
+      $("kpiRps").textContent = `${s.rps || 0} RPS`;
+      $("kpiTotalReqs").textContent = `${fmtNum(s.total_requests)} requests (${s.current_concurrency || 0} workers)`;
+      $("kpiP95").textContent = `${s.p50_ms || 0} / ${s.p95_ms || 0} ms`;
+      $("kpiP99").textContent = `p99: ${s.p99_ms || 0} ms | avg: ${s.avg_ms || 0} ms`;
+      $("kpiSuccess").textContent = `${fmtNum(s.ok_2xx)} / ${fmtNum(s.cached_304)}`;
+      $("kpiBandwidth").textContent = `${s.mb_transferred || 0} MB transferred`;
+      $("kpi429").textContent = fmtNum(s.rate_limited_429);
+      $("kpiErr").textContent = `${s.error_rate_pct || 0}%`;
+      $("kpiErrDetail").textContent = `${fmtNum(s.server_err_5xx)}x 5xx | ${fmtNum(s.network_errors)} net`;
+
+      const ht = snap.health_timeline || [];
+      if (ht.length) {
+        const lastH = ht[ht.length - 1];
+        $("liveHealthBadge").textContent = lastH.ready_ok
+          ? `Healthy | DB: ${lastH.database} (${lastH.ready_ms}ms)`
+          : `Unhealthy DB/Origin (${lastH.ready_ms}ms)`;
+        $("liveHealthBadge").className = "pill " + (lastH.health_ok && lastH.ready_ok ? "ok" : "err");
+        $("kpiHealth").textContent = `${lastH.ready_ms} ms`;
+        $("kpiHost").textContent = lastH.host?.load_1m != null
+          ? `DB: ${lastH.database} | Host load: ${lastH.host.load_1m} | RAM: ${lastH.host.mem_used_pct}%`
+          : `DB: ${lastH.database}`;
+      }
+
+      renderProjection(snap.capacity_projection);
+
+      // Diagnostics
+      const diags = snap.diagnostics || [];
+      $("diagList").innerHTML = diags.map((d) => `
+        <div class="diag-item ${esc(d.level)}">
+          <strong>${esc(d.title)}</strong>
+          <span>${esc(d.detail)}</span>
+        </div>
+      `).join("");
+
+      // Endpoints table
+      const eps = snap.endpoints || [];
+      $("endpointTableBody").innerHTML = eps.length ? eps.map((ep) => `
+        <tr>
+          <td class="mono">${esc(ep.endpoint)}</td>
+          <td class="num">${fmtNum(ep.requests)}</td>
+          <td class="num">${fmtNum(ep.ok_2xx)}</td>
+          <td class="num">${fmtNum(ep.cached_304)}</td>
+          <td class="num">${fmtNum(ep.rate_limited_429)}</td>
+          <td class="num">${fmtNum(ep.server_err_5xx + ep.network_errors)}</td>
+          <td class="num">${ep.p50_ms}</td>
+          <td class="num">${ep.p95_ms}</td>
+          <td class="num">${ep.p99_ms}</td>
+          <td class="num">${ep.max_ms}</td>
+          <td class="num">${ep.mb_transferred}</td>
+        </tr>
+      `).join("") : `<tr><td colspan="11" style="color:var(--muted);">No samples yet.</td></tr>`;
+
+      // Stage table
+      const stages = snap.stage_summaries || [];
+      $("stageCard").classList.toggle("hidden", !stages.length);
+      if (stages.length) {
+        $("stageTableBody").innerHTML = stages.map((st) => `
+          <tr>
+            <td class="num">${st.concurrency} workers</td>
+            <td class="num">${fmtNum(st.requests)}</td>
+            <td class="num">${st.rps}</td>
+            <td class="num">${st.p50_ms}</td>
+            <td class="num">${st.p95_ms}</td>
+            <td class="num">${st.p99_ms}</td>
+            <td class="num">${fmtNum(st.rate_limited_429)}</td>
+            <td class="num">${fmtNum(st.errors_5xx_net)}</td>
+          </tr>
+        `).join("");
+      }
+
+      // Discovered Apps
+      if (snap.discovered_apps?.length) {
+        $("probeAppsCard").classList.remove("hidden");
+        $("probeAppsBody").innerHTML = snap.discovered_apps.map((a) => `
+          <tr>
+            <td>${esc(a.label)}</td>
+            <td class="mono">${esc(a.instance_id)}</td>
+            <td class="num">${fmtNum(a.total_assets)}</td>
+            <td class="num">${fmtNum(a.total_categories)}</td>
+            <td class="num">${a.catalog_bytes ? (a.catalog_bytes/1024).toFixed(1) + " KB" : "-"}</td>
+            <td class="num">${a.compact_catalog_bytes ? (a.compact_catalog_bytes/1024).toFixed(1) + " KB" : "-"}</td>
+            <td>${a.probe_error ? `<span class="pill err">${esc(a.probe_error)}</span>` : `<span class="pill ok">Active</span>`}</td>
+          </tr>
+        `).join("");
+      }
+
+      // Errors
+      const errs = snap.recent_errors || [];
+      $("errorCard").classList.toggle("hidden", !errs.length);
+      if (errs.length) $("errorLog").textContent = errs.join("\n");
+
+      drawLineChart($("rpsChart"), snap.series || [], [
+        { key: "rps", color: "#38bdf8" },
+        { key: "ok_2xx", color: "#22c55e" },
+        { key: "cached_304", color: "#a855f7" },
+        { key: "rate_limited_429", color: "#f59e0b" },
+        { key: "errors", color: "#ef4444" },
+      ], "RPS");
+
+      const latPoints = (snap.series || []).map((pt, i) => {
+        const readyMatch = ht[Math.min(i, Math.max(0, ht.length - 1))];
+        return { ...pt, ready_ms: readyMatch ? readyMatch.ready_ms : 0 };
+      });
+      drawLineChart($("latChart"), latPoints, [
+        { key: "p50_ms", color: "#22c55e" },
+        { key: "p95_ms", color: "#f59e0b" },
+        { key: "p99_ms", color: "#ef4444" },
+        { key: "ready_ms", color: "#38bdf8" },
+      ], "ms");
+    }
+
+    function drawLineChart(canvas, points, lines, unit) {
+      const ctx = canvas.getContext("2d");
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const padL = 48, padR = 14, padT = 16, padB = 24;
+      const cw = w - padL - padR;
+      const ch = h - padT - padB;
+
+      let maxY = 10;
+      for (const p of points) {
+        for (const l of lines) {
+          if (Number(p[l.key] || 0) > maxY) maxY = Number(p[l.key]);
+        }
+      }
+      maxY = Math.ceil(maxY * 1.15);
+
+      ctx.strokeStyle = "#1f2b42";
+      ctx.lineWidth = 1;
+      ctx.fillStyle = "#8ea0be";
+      ctx.font = "11px ui-monospace, monospace";
+      for (let g = 0; g <= 4; g++) {
+        const y = padT + (ch * g) / 4;
+        ctx.beginPath();
+        ctx.moveTo(padL, y);
+        ctx.lineTo(w - padR, y);
+        ctx.stroke();
+        const label = Math.round(maxY * (1 - g / 4));
+        ctx.fillText(`${label}`, 6, y + 4);
+      }
+
+      if (points.length < 2) {
+        ctx.fillStyle = "#8ea0be";
+        ctx.fillText(points.length ? `Collecting samples (${points[0].t}s)...` : `Awaiting live telemetry (${unit})...`, padL + 12, h / 2);
+        return;
+      }
+
+      for (const l of lines) {
+        ctx.strokeStyle = l.color;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        points.forEach((p, idx) => {
+          const x = padL + (cw * idx) / (points.length - 1);
+          const y = padT + ch - (ch * Number(p[l.key] || 0)) / maxY;
+          if (idx === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+      }
+    }
+
+    loadSessionConfig();
+    renderApps();
+    refreshHistory();
+  </script>
+</body>
+</html>

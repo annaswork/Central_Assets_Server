@@ -37,7 +37,12 @@ def get_client() -> AsyncIOMotorClient:
         _database = None
 
     if _client is None:
-        _client = AsyncIOMotorClient(settings.MONGODB_URI)
+        _client = AsyncIOMotorClient(
+            settings.MONGODB_URI,
+            maxPoolSize=settings.MONGODB_MAX_POOL_SIZE,
+            minPoolSize=settings.MONGODB_MIN_POOL_SIZE,
+            retryWrites=True,
+        )
         _database = _client[settings.MONGODB_DB_NAME]
     return _client
 
